@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
@@ -15,14 +16,53 @@ from app.schemas import AttachmentOut
 
 router = APIRouter(prefix="/attachments", tags=["attachments"])
 
+
+def _write_unique(
+    db: Session, entry_id: str, entry_dir: Path, filename: str, content: bytes
+) -> Path:
+    """Write content to a new file in entry_dir, never overwriting.
+
+    If ``filename`` is taken (on disk or by another attachment of this entry),
+    use ``stem-2.ext``, ``stem-3.ext``, ... instead. Pasted images all arrive
+    as ``image.png``, so overwriting would silently clobber earlier ones.
+    """
+    stem, suffix = Path(filename).stem, Path(filename).suffix
+    n = 1
+    while True:
+        candidate = filename if n == 1 else f"{stem}-{n}{suffix}"
+        n += 1
+        taken = (
+            db.query(Attachment.id)
+            .filter(Attachment.entry_id == entry_id, Attachment.filename == candidate)
+            .first()
+        )
+        if taken:
+            continue
+        path = entry_dir / candidate
+        try:
+            # Exclusive create: safe against concurrent uploads of the same name.
+            with open(path, "xb") as f:
+                f.write(content)
+        except FileExistsError:
+            continue
+        return path
+
+
 @router.post("/", response_model=AttachmentOut, status_code=status.HTTP_201_CREATED)
 def upload_attachment(
     entry_id: str = Form(...),
     file: UploadFile = File(...),
+    on_conflict: Literal["rename", "replace"] = Form("rename"),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    """Upload an attachment to an entry."""
+    """Upload an attachment to an entry.
+
+    If the entry already has an attachment with this filename:
+    - ``rename`` (default): store the upload under a free name (``stem-2.ext``).
+    - ``replace``: overwrite the existing attachment's contents in place,
+      keeping its id so existing references show the new file.
+    """
     entry = db.query(Entry).filter(Entry.id == entry_id).first()
     if not entry:
         raise HTTPException(status_code=404, detail="Entry not found")
@@ -45,16 +85,34 @@ def upload_attachment(
     else:
         att_type = "file"
 
-    # Store file on disk using bare filename under entry directory
+    if on_conflict == "replace":
+        existing = (
+            db.query(Attachment)
+            .filter(Attachment.entry_id == entry_id, Attachment.filename == filename)
+            .first()
+        )
+        if existing:
+            path = Path(existing.storage_uri)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(f".{path.name}.uploading")
+            tmp.write_bytes(content)
+            tmp.replace(path)  # atomic swap
+            existing.type = att_type
+            existing.mime_type = mime
+            existing.size = len(content)
+            db.commit()
+            db.refresh(existing)
+            return existing
+
+    # Store file on disk under the entry directory, picking a free name
     entry_dir = settings.storage_dir / entry_id
     entry_dir.mkdir(parents=True, exist_ok=True)
-    storage_path = entry_dir / filename
-    storage_path.write_bytes(content)
+    storage_path = _write_unique(db, entry_id, entry_dir, filename, content)
 
     attachment = Attachment(
         entry_id=entry_id,
         type=att_type,
-        filename=filename,
+        filename=storage_path.name,
         mime_type=mime,
         size=len(content),
         storage_uri=str(storage_path),
@@ -152,8 +210,17 @@ def update_attachment(
             raise HTTPException(status_code=400, detail="Filename cannot be empty")
 
         old_path = Path(attachment.storage_uri)
+        new_path = old_path.parent / new_filename
+        if new_filename != attachment.filename and (
+            new_path.exists()
+            or db.query(Attachment.id)
+            .filter(Attachment.entry_id == attachment.entry_id, Attachment.filename == new_filename)
+            .first()
+        ):
+            raise HTTPException(
+                status_code=409, detail=f"A file named '{new_filename}' already exists"
+            )
         if old_path.exists():
-            new_path = old_path.parent / new_filename
             old_path.rename(new_path)
             attachment.storage_uri = str(new_path)
 

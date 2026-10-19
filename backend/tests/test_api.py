@@ -418,3 +418,67 @@ class TestEntries:
         assert len(revisions) == 2
         kinds = {r["kind"] for r in revisions}
         assert kinds == {"manual", "before_restore"}
+
+
+class TestAttachments:
+    @pytest.fixture(autouse=True)
+    def _tmp_storage(self, monkeypatch, tmp_path):
+        from app.core.config import settings
+
+        monkeypatch.setattr(settings, "data_dir", tmp_path)
+
+    def _entry(self, client):
+        _register(client)
+        nb = client.post("/api/notebooks/", json={"title": "NB"}).json()
+        return client.post(
+            "/api/entries/",
+            json={"notebook_id": nb["id"], "title": "E", "content_blocks": [], "tags": []},
+        ).json()["id"]
+
+    def _upload(self, client, entry_id, filename, content, **data):
+        return client.post(
+            "/api/attachments/",
+            data={"entry_id": entry_id, **data},
+            files={"file": (filename, content, "image/png")},
+        )
+
+    def test_same_name_uploads_do_not_overwrite(self, client):
+        entry_id = self._entry(client)
+        a = self._upload(client, entry_id, "image.png", b"first").json()
+        b = self._upload(client, entry_id, "image.png", b"second").json()
+        c = self._upload(client, entry_id, "image.png", b"third").json()
+
+        names = [a["filename"], b["filename"], c["filename"]]
+        assert names == ["image.png", "image-2.png", "image-3.png"]
+        assert client.get(f"/api/attachments/{a['id']}").content == b"first"
+        assert client.get(f"/api/attachments/{b['id']}").content == b"second"
+        assert client.get(f"/api/attachments/{c['id']}").content == b"third"
+
+    def test_rename_onto_existing_name_conflicts(self, client):
+        entry_id = self._entry(client)
+        a = self._upload(client, entry_id, "a.png", b"A").json()
+        b = self._upload(client, entry_id, "b.png", b"B").json()
+
+        resp = client.patch(f"/api/attachments/{b['id']}", json={"filename": "a.png"})
+        assert resp.status_code == 409
+        assert client.get(f"/api/attachments/{a['id']}").content == b"A"
+        assert client.get(f"/api/attachments/{b['id']}").content == b"B"
+
+        # Renaming to the same name, or a free one, still works
+        resp = client.patch(f"/api/attachments/{b['id']}", json={"filename": "b.png"})
+        assert resp.status_code == 200
+        resp = client.patch(f"/api/attachments/{b['id']}", json={"filename": "c.png"})
+        assert resp.status_code == 200 and resp.json()["filename"] == "c.png"
+
+    def test_replace_updates_existing_attachment_in_place(self, client):
+        entry_id = self._entry(client)
+        a = self._upload(client, entry_id, "spectrum.csv", b"old").json()
+        b = self._upload(client, entry_id, "spectrum.csv", b"newer", on_conflict="replace").json()
+
+        assert b["id"] == a["id"] and b["filename"] == "spectrum.csv" and b["size"] == 5
+        assert len(client.get(f"/api/attachments/entry/{entry_id}").json()) == 1
+        assert client.get(f"/api/attachments/{a['id']}").content == b"newer"
+
+        # Replace with no existing match just creates it
+        c = self._upload(client, entry_id, "other.csv", b"x", on_conflict="replace").json()
+        assert c["filename"] == "other.csv" and c["id"] != a["id"]

@@ -501,6 +501,15 @@ async def rename_resource(
         target_dir = settings.storage_dir / target_entry.id
         target_dir.mkdir(parents=True, exist_ok=True)
         new_storage_path = target_dir / target_filename
+        if new_storage_path != old_path and (
+            new_storage_path.exists()
+            or db.query(Attachment.id)
+            .filter(Attachment.entry_id == target_entry.id, Attachment.filename == target_filename)
+            .first()
+        ):
+            raise HTTPException(
+                status_code=409, detail=f"A file named '{target_filename}' already exists"
+            )
         if old_path.exists():
             old_path.rename(new_storage_path)
 

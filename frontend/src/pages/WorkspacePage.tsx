@@ -34,6 +34,7 @@ import { usePanels } from "../components/AppShell";
 import { RevisionsPanel, type Revision } from "../components/RevisionsPanel";
 import { ApiAccessModal } from "../components/ApiAccessModal";
 import { ShareModal } from "../components/ShareModal";
+import { FileConflictDialog, type FileConflictChoice } from "../components/FileConflictDialog";
 import { useIoEvents, ioKey } from "../lib/useIoEvents";
 import { useEntryEvents } from "../lib/useEntryEvents";
 import { api } from "../lib/api";
@@ -112,6 +113,16 @@ export function WorkspacePage() {
   const [creatingNotebookName, setCreatingNotebookName] = useState<string | null>(null);
   const [creatingEntryNotebookId, setCreatingEntryNotebookId] = useState<string | null>(null);
   const [creatingEntryTitle, setCreatingEntryTitle] = useState("");
+  // Synchronous in-flight guards: on a slow connection, repeated Enter presses
+  // (or Enter followed by blur) would otherwise each POST a new item.
+  const creatingNotebookInFlight = useRef(false);
+  const creatingEntryInFlight = useRef(false);
+  const [fileConflict, setFileConflict] = useState<{
+    filename: string;
+    resolve: (choice: FileConflictChoice) => void;
+  } | null>(null);
+  const askFileConflict = (filename: string) =>
+    new Promise<FileConflictChoice>((resolve) => setFileConflict({ filename, resolve }));
   const [renameState, setRenameState] = useState<RenameState>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [draggingEntry, setDraggingEntry] = useState<{ entryId: string; fromNotebookId: string } | null>(null);
@@ -422,10 +433,19 @@ export function WorkspacePage() {
   });
 
   const uploadAttachment = useMutation({
-    mutationFn: async ({ entryId, file }: { entryId: string; file: File }) => {
+    mutationFn: async ({
+      entryId,
+      file,
+      onConflict = "rename",
+    }: {
+      entryId: string;
+      file: File;
+      onConflict?: "rename" | "replace";
+    }) => {
       const form = new FormData();
       form.append("entry_id", entryId);
       form.append("file", file);
+      form.append("on_conflict", onConflict);
       const { data } = await api.post("/attachments/", form, {
         headers: { "Content-Type": "multipart/form-data" },
       });
@@ -554,22 +574,33 @@ export function WorkspacePage() {
   const orderedNotebooks = notebooksQuery.data ?? [];
 
   const submitCreateNotebook = async () => {
+    if (creatingNotebookInFlight.current) return;
     const title = creatingNotebookName?.trim();
     if (!title) {
       setCreatingNotebookName(null);
       return;
     }
-    await createNotebook.mutateAsync(title);
-    setCreatingNotebookName(null);
+    creatingNotebookInFlight.current = true;
+    try {
+      await createNotebook.mutateAsync(title);
+      setCreatingNotebookName(null);
+    } finally {
+      creatingNotebookInFlight.current = false;
+    }
   };
 
   const submitCreateEntry = async () => {
-    if (!creatingEntryNotebookId) return;
+    if (!creatingEntryNotebookId || creatingEntryInFlight.current) return;
     const title = creatingEntryTitle.trim();
     if (!title) return;
-    await createEntry.mutateAsync({ notebookId: creatingEntryNotebookId, title });
-    setCreatingEntryNotebookId(null);
-    setCreatingEntryTitle("");
+    creatingEntryInFlight.current = true;
+    try {
+      await createEntry.mutateAsync({ notebookId: creatingEntryNotebookId, title });
+      setCreatingEntryNotebookId(null);
+      setCreatingEntryTitle("");
+    } finally {
+      creatingEntryInFlight.current = false;
+    }
   };
 
   const submitRename = async () => {
@@ -657,8 +688,14 @@ export function WorkspacePage() {
     setFileDropExplorer(false);
     const files = Array.from(event.dataTransfer.files);
     const nonMdFiles = files.filter((f) => !f.name.endsWith(".md") && !f.name.endsWith(".markdown"));
+    // Explorer drops have folder semantics: same name = same file, so offer to
+    // replace (keeps the attachment id, updating every reference). Editor
+    // uploads/pastes never replace; the backend picks a free name instead.
+    const existingNames = new Set((attachmentsByEntry[entryId] ?? []).map((a) => a.filename));
     for (const file of nonMdFiles) {
-      await uploadAttachment.mutateAsync({ entryId, file });
+      const choice = existingNames.has(file.name) ? await askFileConflict(file.name) : "keep-both";
+      if (choice === "cancel") continue;
+      await uploadAttachment.mutateAsync({ entryId, file, onConflict: choice === "replace" ? "replace" : "rename" });
     }
   };
 
@@ -803,6 +840,7 @@ export function WorkspacePage() {
               <input
                 autoFocus
                 value={creatingNotebookName}
+                readOnly={createNotebook.isPending}
                 onChange={(event) => setCreatingNotebookName(event.target.value)}
                 onFocus={(event) => event.target.select()}
                 onBlur={submitCreateNotebook}
@@ -960,6 +998,7 @@ export function WorkspacePage() {
                         <input
                           autoFocus
                           value={creatingEntryTitle}
+                          readOnly={createEntry.isPending}
                           onChange={(event) => setCreatingEntryTitle(event.target.value)}
                           onFocus={(event) => event.target.select()}
                           onBlur={submitCreateEntry}
@@ -1706,6 +1745,16 @@ export function WorkspacePage() {
           await importLaboArchive.mutateAsync({ file });
         }}
       />
+
+      {fileConflict && (
+        <FileConflictDialog
+          filename={fileConflict.filename}
+          onChoose={(choice) => {
+            fileConflict.resolve(choice);
+            setFileConflict(null);
+          }}
+        />
+      )}
 
       {shareModal && (
         <ShareModal
