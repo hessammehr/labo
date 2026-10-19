@@ -421,12 +421,6 @@ class TestEntries:
 
 
 class TestAttachments:
-    @pytest.fixture(autouse=True)
-    def _tmp_storage(self, monkeypatch, tmp_path):
-        from app.core.config import settings
-
-        monkeypatch.setattr(settings, "data_dir", tmp_path)
-
     def _entry(self, client):
         _register(client)
         nb = client.post("/api/notebooks/", json={"title": "NB"}).json()
