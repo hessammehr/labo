@@ -10,6 +10,7 @@ from app.core.access import require_access
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.deps import get_current_user
+from app.core.filenames import basename, checked_filename
 from app.core.mime import guess_mime
 from app.models import Attachment, Entry, User
 from app.schemas import AttachmentOut
@@ -72,7 +73,7 @@ def upload_attachment(
     if len(content) > 50 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="File too large (max 50 MB)")
 
-    filename = file.filename or "unnamed"
+    filename = basename(file.filename)
     mime = file.content_type or "application/octet-stream"
     if mime == "application/octet-stream":
         mime = guess_mime(filename)
@@ -205,9 +206,7 @@ def update_attachment(
 
     # Rename the attachment
     if body.filename is not None:
-        new_filename = body.filename.strip()
-        if not new_filename:
-            raise HTTPException(status_code=400, detail="Filename cannot be empty")
+        new_filename = checked_filename(body.filename)
 
         old_path = Path(attachment.storage_uri)
         new_path = old_path.parent / new_filename

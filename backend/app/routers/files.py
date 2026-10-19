@@ -20,6 +20,7 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import hash_api_key
 from app.core.events import EntryVersionEvent, IoEvent, entry_event_hub, io_event_hub
+from app.core.filenames import checked_filename
 from app.core.mime import guess_mime
 from app.models import Attachment, Entry, Notebook, Permission, ScopedToken
 from app.services.markdown import blocks_to_markdown
@@ -329,6 +330,8 @@ async def write_file(
     else:
         raise HTTPException(status_code=400, detail="Unsupported resource type")
 
+    filename = checked_filename(filename)
+
     # Stream request body to disk, emitting periodic SSE events so the
     # UI shows upload activity throughout (not just at the end).
     entry_dir = settings.storage_dir / entry.id
@@ -495,6 +498,8 @@ async def rename_resource(
                 raise HTTPException(status_code=400, detail="Entry-scoped tokens cannot move files between entries")
             target_entry = entry
             target_filename = target
+
+        target_filename = checked_filename(target_filename)
 
         # Move file on disk
         old_path = Path(attachment.storage_uri)
