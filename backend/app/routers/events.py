@@ -3,6 +3,7 @@
 import asyncio
 
 from fastapi import APIRouter, Cookie, Header, HTTPException, Request, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 
 from app.core.config import settings
@@ -63,7 +64,8 @@ async def io_events(
 ):
     """SSE stream of file I/O events for the current user's resources."""
     # Authenticate eagerly and release the DB connection before streaming.
-    user_id = _authenticate_eagerly(session_cookie, x_api_key)
+    # Run in a thread so blocking DB I/O doesn't stall the event loop.
+    user_id = await run_in_threadpool(_authenticate_eagerly, session_cookie, x_api_key)
 
     queue = io_event_hub.subscribe(user_id)
 
@@ -102,7 +104,7 @@ async def entry_events(
     x_api_key: str | None = Header(None),
 ):
     """SSE stream of entry version update events for the current user."""
-    user_id = _authenticate_eagerly(session_cookie, x_api_key)
+    user_id = await run_in_threadpool(_authenticate_eagerly, session_cookie, x_api_key)
 
     queue = entry_event_hub.subscribe(user_id)
 

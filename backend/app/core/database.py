@@ -1,30 +1,33 @@
-import logging
-
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
+from sqlalchemy.pool import NullPool
 
 from app.core.config import settings
 
-logger = logging.getLogger(__name__)
+_is_sqlite = settings.database_url.startswith("sqlite")
 
+# For SQLite, opening a connection is just opening a file, so we don't pool.
+# A bounded QueuePool deadlocks with FastAPI's threadpool under bursts of
+# concurrent requests (requests holding connections wait for a thread while
+# all threads wait for a connection).
 engine = create_engine(
     settings.database_url,
-    connect_args={"check_same_thread": False} if "sqlite" in settings.database_url else {},
+    connect_args={"check_same_thread": False} if _is_sqlite else {},
+    poolclass=NullPool if _is_sqlite else None,
     echo=settings.debug,
 )
 
 
-@event.listens_for(engine, "checkout")
-def _on_checkout(dbapi_conn, connection_rec, connection_proxy):
-    pool = engine.pool
-    checked_out = pool.checkedout()
-    max_total = pool.size() + pool._max_overflow
-    if checked_out >= max_total - 2:
-        logger.warning(
-            "DB pool nearly exhausted: %d/%d connections checked out",
-            checked_out,
-            max_total,
-        )
+if _is_sqlite:
+
+    @event.listens_for(engine, "connect")
+    def _sqlite_pragmas(dbapi_conn, connection_rec):
+        cursor = dbapi_conn.cursor()
+        # WAL lets readers proceed concurrently with a writer.
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA busy_timeout=10000")
+        cursor.close()
+
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
