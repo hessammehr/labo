@@ -1,4 +1,5 @@
 from datetime import timedelta, timezone
+import logging
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import PlainTextResponse, Response
@@ -28,6 +29,8 @@ from app.services.export import (
     _rewrite_attachment_urls,
 )
 from app.services.markdown import blocks_to_markdown, markdown_to_blocks
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/entries", tags=["entries"])
 
@@ -428,6 +431,14 @@ def update_entry(
         and body.expected_version is not None
         and body.expected_version != entry.version
     ):
+        logger.warning(
+            "Save conflict: entry=%s user=%s expected_version=%s current_version=%s fields=%s",
+            entry.id,
+            user.id,
+            body.expected_version,
+            entry.version,
+            sorted(changed_fields),
+        )
         raise HTTPException(
             status_code=409,
             detail={
@@ -472,6 +483,14 @@ def update_entry(
     db.commit()
     db.refresh(entry)
     if changed_fields:
+        logger.info(
+            "Entry saved: entry=%s user=%s version=%s fields=%s revision=%s",
+            entry.id,
+            user.id,
+            entry.version,
+            sorted(changed_fields),
+            should_snapshot,
+        )
         _notify_entry_version(db, entry)
     return entry
 

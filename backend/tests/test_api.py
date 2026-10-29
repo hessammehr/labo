@@ -354,6 +354,31 @@ class TestEntries:
         assert detail["message"] == "Entry was modified by someone else"
         assert "current_version" in detail
 
+    def test_conflict_is_logged_to_file(self, client):
+        # Rejected saves must leave a persistent, timestamped trace.
+        import logging
+
+        from app.core.config import settings
+
+        _register(client)
+        _login(client)
+        nb = client.post("/api/notebooks/", json={"title": "NB"}).json()
+        entry = client.post(
+            "/api/entries/",
+            json={"notebook_id": nb["id"], "title": "E", "content_blocks": []},
+        ).json()
+        client.put(f"/api/entries/{entry['id']}", json={"title": "E2"})
+        resp = client.put(
+            f"/api/entries/{entry['id']}",
+            json={"title": "E3", "expected_version": entry["version"]},
+        )
+        assert resp.status_code == 409
+
+        for h in logging.getLogger("app").handlers:
+            h.flush()
+        log = (settings.data_dir / "logs" / "labo.log").read_text()
+        assert f"Save conflict: entry={entry['id']}" in log
+
     def test_stale_noop_update_is_accepted(self, client):
         _register(client)
         _login(client)

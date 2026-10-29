@@ -1358,11 +1358,13 @@ export function WorkspacePage() {
               isSaving={saveEntry.isPending}
               suspendAutoSave={Boolean(remoteAheadVersion && isEditorDirty && !saveEntry.isPending)}
               onDirtyChange={setIsEditorDirty}
+              draftKey={`labo:draft:${selectedEntry.id}`}
               banner={
                 remoteAheadVersion && isEditorDirty && !saveEntry.isPending ? (
                   <div className="flex items-center justify-between bg-amber-50 dark:bg-amber-900/30 border-b border-amber-200 dark:border-amber-800 px-4 py-1.5 text-xs text-amber-800 dark:text-amber-200">
                     <span>
-                      Newer version detected (v{remoteAheadVersion}). Auto-save is paused until you reload.
+                      Newer version detected (v{remoteAheadVersion}). Auto-save is paused. Reloading keeps
+                      your changes as a local draft you can restore.
                     </span>
                     <button
                       className="font-medium underline hover:no-underline"
@@ -1412,8 +1414,10 @@ export function WorkspacePage() {
                         setEditorGeneration((n) => n + 1);
                       }
                     }
-                    return;
                   }
+                  // Always reject: the editor must keep the changes marked
+                  // unsaved (and in its local draft) rather than treat a
+                  // rejected save as success.
                   throw error;
                 }
               }}

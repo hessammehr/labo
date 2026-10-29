@@ -99,8 +99,12 @@ type EntryEditorFormProps = {
   readOnly?: boolean;
   suspendAutoSave?: boolean;
   banner?: React.ReactNode;
+  /** Must reject if the save did not reach the server — the editor then keeps
+   *  the changes marked unsaved and shows an error. */
   onSave: (payload: SavePayload) => Promise<void>;
   onDirtyChange?: (dirty: boolean) => void;
+  /** localStorage key for crash/failure-safe drafts of unsaved changes. */
+  draftKey?: string;
   uploadFile?: (file: File) => Promise<string>;
   onAttachmentDrop?: (data: AttachmentDropData) => Promise<string>;
   /** Called when user right-clicks a structure and picks "Save to notebook" */
@@ -108,6 +112,51 @@ type EntryEditorFormProps = {
 };
 
 const AUTO_SAVE_DELAY = 2000; // ms
+const DRAFT_DELAY = 300; // ms
+
+// ── Local drafts ──────────────────────────────────────────────────────
+// Unsaved changes are mirrored to localStorage and only cleared once the
+// server has confirmed a save of exactly that content. A failed save, a
+// reload, a crash or a closed tab therefore never loses work.
+
+type Draft = {
+  title: string;
+  content_blocks: Array<Record<string, unknown>>;
+  savedAt: number;
+};
+
+function readDraft(key: string): Draft | null {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as Draft) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeDraft(key: string, draft: Draft): boolean {
+  try {
+    localStorage.setItem(key, JSON.stringify(draft));
+    return true;
+  } catch {
+    return false; // quota exceeded / storage disabled
+  }
+}
+
+function clearDraft(key: string) {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // ignore
+  }
+}
+
+function describeSaveError(err: unknown): string {
+  const e = err as { response?: { status?: number }; message?: string };
+  if (e?.response?.status) return `server responded ${e.response.status}`;
+  if (e?.message) return e.message;
+  return "unknown error";
+}
 
 // ── Ketcher modal state ───────────────────────────────────────────────
 type KetcherState = {
@@ -145,6 +194,7 @@ export function EntryEditorForm({
   banner,
   onSave,
   onDirtyChange,
+  draftKey,
   uploadFile,
   onAttachmentDrop,
   onExportSvgAttachment,
@@ -254,13 +304,20 @@ export function EntryEditorForm({
   // --- save helpers (disabled in readOnly mode) -----------------------
 
   const savingRef = useRef(false);
+  const rerunSaveRef = useRef(false);
   const autoSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [draftOffer, setDraftOffer] = useState<Draft | null>(null);
 
   const onSaveRef = useRef(onSave);
   onSaveRef.current = onSave;
 
   const onDirtyChangeRef = useRef(onDirtyChange);
   onDirtyChangeRef.current = onDirtyChange;
+
+  const draftKeyRef = useRef(draftKey);
+  draftKeyRef.current = draftKey;
 
   const dirtyRef = useRef(false);
   const savedSnapshotRef = useRef<{ title: string; content: string }>({
@@ -282,42 +339,95 @@ export function EntryEditorForm({
     setDirty(titleRef.current !== saved.title || currentContent !== saved.content);
   }, [editor, setDirty]);
 
-  useEffect(() => {
-    savedSnapshotRef.current = {
+  // Mirror unsaved changes to localStorage (no-op when clean).
+  const flushDraft = useCallback(() => {
+    if (draftTimer.current) {
+      clearTimeout(draftTimer.current);
+      draftTimer.current = null;
+    }
+    const key = draftKeyRef.current;
+    if (!key || readOnly || !dirtyRef.current) return;
+    writeDraft(key, {
       title: titleRef.current,
-      content: JSON.stringify(editor.document as unknown as Array<Record<string, unknown>>),
-    };
+      content_blocks: editor.document as unknown as Array<Record<string, unknown>>,
+      savedAt: Date.now(),
+    });
+  }, [editor, readOnly]);
+
+  const scheduleDraft = useCallback(() => {
+    if (draftTimer.current) clearTimeout(draftTimer.current);
+    draftTimer.current = setTimeout(flushDraft, DRAFT_DELAY);
+  }, [flushDraft]);
+
+  useEffect(() => {
+    const initialContentJson = JSON.stringify(
+      editor.document as unknown as Array<Record<string, unknown>>,
+    );
+    savedSnapshotRef.current = { title: titleRef.current, content: initialContentJson };
     setDirty(false);
+
+    // Offer to restore a draft left behind by a failed save / closed tab.
+    if (draftKey && !readOnly) {
+      const draft = readDraft(draftKey);
+      if (draft) {
+        const differs =
+          draft.title !== titleRef.current ||
+          JSON.stringify(draft.content_blocks) !== initialContentJson;
+        if (differs) setDraftOffer(draft);
+        else clearDraft(draftKey);
+      }
+    }
+    // Mount-only: the component remounts (via key) on entry switch / reload.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editor, setDirty]);
+
+  // Declared before `save` so the in-flight re-run can reach the latest save.
+  const saveRef = useRef<(checkpoint: boolean) => void>(() => {});
 
   const save = useCallback(
     (checkpoint: boolean) => {
-      if (readOnly || savingRef.current) return;
+      if (readOnly) return;
+      if (savingRef.current) {
+        // Don't drop the request: run again once the in-flight save settles.
+        rerunSaveRef.current = true;
+        return;
+      }
       if (!checkpoint && (suspendAutoSave || !dirtyRef.current)) return;
 
       savingRef.current = true;
-      const snapshot = {
-        title: titleRef.current,
-        content_blocks: editor.document as unknown as Array<Record<string, unknown>>,
-        checkpoint,
-      };
+      const content_blocks = editor.document as unknown as Array<Record<string, unknown>>;
+      // Exactly what is sent — edits made while the request is in flight
+      // must stay dirty.
+      const sent = { title: titleRef.current, content: JSON.stringify(content_blocks) };
 
-      onSaveRef.current(snapshot)
+      onSaveRef.current({ title: sent.title, content_blocks, checkpoint })
         .then(() => {
-          savedSnapshotRef.current = {
-            title: titleRef.current,
-            content: JSON.stringify(
-              editor.document as unknown as Array<Record<string, unknown>>,
-            ),
-          };
-          setDirty(false);
+          savedSnapshotRef.current = sent;
+          setSaveError(null);
+          recomputeDirty();
+          const key = draftKeyRef.current;
+          if (key && !dirtyRef.current) {
+            if (draftTimer.current) clearTimeout(draftTimer.current);
+            clearDraft(key);
+          }
+        })
+        .catch((err: unknown) => {
+          console.error("Entry save failed", err);
+          setSaveError(describeSaveError(err));
+          flushDraft();
         })
         .finally(() => {
           savingRef.current = false;
+          if (rerunSaveRef.current) {
+            rerunSaveRef.current = false;
+            if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
+            autoSaveTimer.current = setTimeout(() => saveRef.current(false), AUTO_SAVE_DELAY);
+          }
         });
     },
-    [editor, readOnly, setDirty, suspendAutoSave],
+    [editor, readOnly, suspendAutoSave, recomputeDirty, flushDraft],
   );
+  saveRef.current = save;
 
   const scheduleAutoSave = useCallback(() => {
     if (readOnly || suspendAutoSave) return;
@@ -325,13 +435,13 @@ export function EntryEditorForm({
     autoSaveTimer.current = setTimeout(() => save(false), AUTO_SAVE_DELAY);
   }, [save, readOnly, suspendAutoSave]);
 
-  // Keep a stable ref to the latest save so the unmount cleanup can call it.
-  const saveRef = useRef(save);
-  saveRef.current = save;
+  const flushDraftRef = useRef(flushDraft);
+  flushDraftRef.current = flushDraft;
 
-  // Flush pending auto-save on unmount (e.g. when switching to revision preview).
+  // Flush pending auto-save and draft on unmount (entry switch, reload, preview).
   useEffect(() => {
     return () => {
+      flushDraftRef.current();
       if (autoSaveTimer.current) {
         clearTimeout(autoSaveTimer.current);
         autoSaveTimer.current = null;
@@ -340,16 +450,48 @@ export function EntryEditorForm({
     };
   }, []);
 
+  // Warn before closing/reloading the tab with unsaved changes.
+  useEffect(() => {
+    if (readOnly) return;
+    const handler = (e: BeforeUnloadEvent) => {
+      if (!dirtyRef.current) return;
+      flushDraftRef.current();
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handler);
+    return () => window.removeEventListener("beforeunload", handler);
+  }, [readOnly]);
+
+  const restoreDraft = useCallback(() => {
+    if (!draftOffer) return;
+    editor.replaceBlocks(editor.document, draftOffer.content_blocks as unknown as PartialBlock[]);
+    titleRef.current = draftOffer.title;
+    setTitle(draftOffer.title);
+    setDraftOffer(null);
+    recomputeDirty();
+    // Save as a checkpoint so the version being overwritten is kept as a revision.
+    if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
+    save(true);
+  }, [draftOffer, editor, recomputeDirty, save]);
+
+  const discardDraft = useCallback(() => {
+    if (!window.confirm("Discard the unsaved local changes? This cannot be undone.")) return;
+    if (draftKey) clearDraft(draftKey);
+    setDraftOffer(null);
+  }, [draftKey]);
+
   // --- auto-save on editor content change ----------------------------
 
   useEffect(() => {
     if (readOnly) return;
     const unsubscribe = editor.onChange(() => {
       recomputeDirty();
+      scheduleDraft();
       scheduleAutoSave();
     });
     return unsubscribe;
-  }, [editor, recomputeDirty, scheduleAutoSave, readOnly]);
+  }, [editor, recomputeDirty, scheduleAutoSave, scheduleDraft, readOnly]);
 
   // --- auto-save on title change -------------------------------------
 
@@ -362,8 +504,9 @@ export function EntryEditorForm({
       isFirstTitle.current = false;
       return;
     }
+    scheduleDraft();
     scheduleAutoSave();
-  }, [title, recomputeDirty, scheduleAutoSave, readOnly]);
+  }, [title, recomputeDirty, scheduleAutoSave, scheduleDraft, readOnly]);
 
   // --- Cmd+S / Ctrl+S = checkpoint save ------------------------------
 
@@ -383,6 +526,36 @@ export function EntryEditorForm({
   return (
     <div className="flex h-full flex-col">
       {banner}
+      {draftOffer && (
+        <div className="flex items-center justify-between gap-3 bg-amber-50 dark:bg-amber-900/30 border-b border-amber-200 dark:border-amber-800 px-4 py-1.5 text-xs text-amber-800 dark:text-amber-200">
+          <span>
+            Unsaved changes from{" "}
+            {new Date(draftOffer.savedAt).toLocaleString()} were found in this browser.
+          </span>
+          <span className="flex shrink-0 gap-3">
+            <button className="font-medium underline hover:no-underline" onClick={restoreDraft}>
+              Restore
+            </button>
+            <button className="underline hover:no-underline" onClick={discardDraft}>
+              Discard
+            </button>
+          </span>
+        </div>
+      )}
+      {saveError && !suspendAutoSave && (
+        <div className="flex items-center justify-between gap-3 bg-red-50 dark:bg-red-900/30 border-b border-red-200 dark:border-red-800 px-4 py-1.5 text-xs text-red-800 dark:text-red-200">
+          <span>
+            Changes not saved ({saveError}). They are kept in this browser and will be
+            offered for restore next time you open this entry.
+          </span>
+          <button
+            className="shrink-0 font-medium underline hover:no-underline"
+            onClick={() => save(false)}
+          >
+            Retry
+          </button>
+        </div>
+      )}
       <div className="shrink-0 flex items-center gap-3 border-b border-slate-200 px-4 py-2 dark:border-slate-800">
         <input
           className="w-full rounded border border-slate-300 px-2 py-1 text-lg font-semibold outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 disabled:opacity-60"

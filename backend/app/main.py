@@ -6,7 +6,10 @@ from starlette.responses import FileResponse
 
 from app.core.config import settings
 from app.core.database import Base, engine
+from app.core.logging import setup_logging
 from app.routers import auth, attachments, entries, events, files, indigo, notebooks, permissions, scoped_tokens, search, users
+
+setup_logging()
 
 # Create tables (use alembic migrations for production)
 Base.metadata.create_all(bind=engine)
