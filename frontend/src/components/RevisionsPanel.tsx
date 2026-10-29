@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { RotateCcw } from "lucide-react";
+import { GitBranch, RotateCcw } from "lucide-react";
 
 import { api } from "../lib/api";
 import { computeDiff, type DiffSummary } from "../lib/diffBlocks";
@@ -13,9 +13,19 @@ export type Revision = {
   content_blocks: Array<Record<string, unknown>>;
   change_summary: string;
   created_at: string;
+  kind?: "manual" | "auto" | "before_restore" | "conflict";
+  // kind === "conflict": a version set aside when two editors diverged.
+  base_version?: number | null;
+  base_content_blocks?: Array<Record<string, unknown>> | null;
+  base_at?: string | null;
 };
 
-type RevisionRow = Revision & { diff: DiffSummary; afterContent: Array<Record<string, unknown>> };
+type RevisionRow = Revision & {
+  diff: DiffSummary;
+  afterContent: Array<Record<string, unknown>>;
+  sortAt: string;
+  isNewest: boolean;
+};
 
 export function RevisionsPanel({
   entry,
@@ -75,20 +85,44 @@ export function RevisionsPanel({
     return map;
   }, [authorsQuery.data]);
 
-  // Revisions are ordered newest-first.
+  // Linear history, newest-first:
   // revision[i].content_blocks = state *before* that update.
   // "after" for revision[i] is revision[i-1].content_blocks, except for
   // i===0 where "after" is the current entry content.
+  //
+  // Conflict revisions are side branches, not part of that chain: each holds
+  // a set-aside version plus the shared ancestor it diverged from. They are
+  // diffed against that ancestor, previewed/restored as the set-aside version,
+  // and placed in the list at the point of divergence (base_at).
   const rows: RevisionRow[] = useMemo(() => {
     if (!entry || revisions.length === 0) return [];
-    return revisions.map((rev, i) => {
+    const linear = revisions.filter((r) => r.kind !== "conflict");
+    const linearRows = linear.map((rev, i) => {
       const before = rev.content_blocks;
       const after =
         i === 0
           ? (entry.content_blocks as Record<string, unknown>[])
-          : revisions[i - 1].content_blocks;
-      return { ...rev, diff: computeDiff(before, after), afterContent: after };
+          : linear[i - 1].content_blocks;
+      return {
+        ...rev,
+        diff: computeDiff(before, after),
+        afterContent: after,
+        sortAt: rev.created_at,
+        isNewest: i === 0,
+      };
     });
+    const conflictRows = revisions
+      .filter((r) => r.kind === "conflict")
+      .map((rev) => ({
+        ...rev,
+        diff: computeDiff(rev.base_content_blocks ?? [], rev.content_blocks),
+        afterContent: rev.content_blocks,
+        sortAt: rev.base_at ?? rev.created_at,
+        isNewest: false,
+      }));
+    return [...linearRows, ...conflictRows].sort(
+      (a, b) => new Date(b.sortAt).getTime() - new Date(a.sortAt).getTime(),
+    );
   }, [entry, revisions]);
 
   if (!entry) {
@@ -112,9 +146,10 @@ export function RevisionsPanel({
           </div>
         )}
 
-        {rows.map((rev, i) => {
+        {rows.map((rev) => {
           const isActive = activePreviewId === rev.id;
-          const isNewest = i === 0;
+          const isNewest = rev.isNewest;
+          const isConflict = rev.kind === "conflict";
           return (
           <div
             key={rev.id}
@@ -127,8 +162,17 @@ export function RevisionsPanel({
           >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 min-w-0">
+                {isConflict && (
+                  <span
+                    className="flex shrink-0 items-center gap-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300"
+                    title={`Version set aside during an editing conflict on ${new Date(rev.created_at).toLocaleString()}. It branched from v${rev.base_version ?? "?"}; the diff is relative to that shared ancestor.`}
+                  >
+                    <GitBranch size={11} />
+                    Set aside{rev.base_version != null ? ` · from v${rev.base_version}` : ""}
+                  </span>
+                )}
                 <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {new Date(rev.created_at).toLocaleString(undefined, {
+                  {new Date(rev.sortAt).toLocaleString(undefined, {
                     month: "short",
                     day: "numeric",
                     hour: "2-digit",

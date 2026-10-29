@@ -79,12 +79,20 @@ class EntryRevision(Base):
     # How this revision was produced. Behaviour must branch on this, never on
     # change_summary (which is reserved for free-form user notes).
     kind = Column(
-        Enum("manual", "auto", "before_restore", name="revision_kind"),
+        Enum("manual", "auto", "before_restore", "conflict", name="revision_kind"),
         nullable=False,
         default="manual",
     )
     change_summary = Column(String(500), default="")
     created_at = Column(DateTime(timezone=True), default=_utcnow, nullable=False)
+
+    # kind == "conflict" only: a version set aside when two editors diverged.
+    # content_blocks is the set-aside version; base_* describe the shared
+    # ancestor both editors started from, so the revision is self-contained
+    # (diffable against, and placed in history at, the point of divergence).
+    base_version = Column(Integer, nullable=True)
+    base_content_blocks = Column(JSON, nullable=True)
+    base_at = Column(DateTime(timezone=True), nullable=True)
 
     entry = relationship("Entry", back_populates="revisions")
     author = relationship("User")

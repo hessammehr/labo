@@ -17,7 +17,15 @@ from app.core.deps import get_current_user
 from app.core.events import EntryVersionEvent, entry_event_hub
 from app.core.filenames import basename
 from app.models import Attachment, Entry, EntryRevision, Notebook, Permission, User
-from app.schemas import EntryCreate, EntryImport, EntryOut, EntryRevisionOut, EntryUpdate, LaboImportResult
+from app.schemas import (
+    ConflictResolution,
+    EntryCreate,
+    EntryImport,
+    EntryOut,
+    EntryRevisionOut,
+    EntryUpdate,
+    LaboImportResult,
+)
 from app.services.export import (
     EXPORT_FORMATS,
     AttachmentInfo,
@@ -551,6 +559,63 @@ def restore_revision(
     db.commit()
     db.refresh(entry)
     _notify_entry_version(db, entry)
+    return entry
+
+
+@router.post("/{entry_id}/resolve-conflict", response_model=EntryOut)
+def resolve_conflict(
+    entry_id: str,
+    body: ConflictResolution,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Resolve a save conflict, keeping the losing version as a revision.
+
+    Done in one transaction so nothing can slip in between setting the losing
+    version aside and applying the winner.
+    """
+    entry = db.query(Entry).filter(Entry.id == entry_id).first()
+    if not entry:
+        raise HTTPException(status_code=404, detail="Entry not found")
+    require_access(db, user, "entry", entry_id, "write")
+
+    set_aside = entry.content_blocks if body.choice == "mine" else body.content_blocks
+    db.add(
+        EntryRevision(
+            entry_id=entry.id,
+            author_id=user.id,
+            content_blocks=set_aside,
+            kind="conflict",
+            change_summary="",
+            base_version=body.base_version,
+            base_content_blocks=body.base_content_blocks,
+            base_at=body.base_at,
+        )
+    )
+
+    changed = False
+    if body.choice == "mine":
+        if entry.content_blocks != body.content_blocks:
+            entry.content_blocks = body.content_blocks
+            changed = True
+        if body.title is not None and entry.title != body.title:
+            entry.title = body.title
+            changed = True
+        if changed:
+            entry.version += 1
+
+    db.commit()
+    db.refresh(entry)
+    logger.warning(
+        "Conflict resolved: entry=%s user=%s choice=%s base_version=%s version=%s",
+        entry.id,
+        user.id,
+        body.choice,
+        body.base_version,
+        entry.version,
+    )
+    if changed:
+        _notify_entry_version(db, entry)
     return entry
 
 

@@ -1357,30 +1357,21 @@ export function WorkspacePage() {
               initialTitle={selectedEntry.title}
               initialContent={selectedEntry.content_blocks}
               initialVersion={selectedEntry.version}
+              initialUpdatedAt={selectedEntry.updated_at}
               isSaving={saveEntry.isPending}
               suspendAutoSave={Boolean(remoteAheadVersion && isEditorDirty && !saveEntry.isPending)}
+              conflictVersion={
+                remoteAheadVersion && isEditorDirty && !saveEntry.isPending ? remoteAheadVersion : null
+              }
+              onResolveConflict={async (resolution) => {
+                await api.post(`/entries/${selectedEntry.id}/resolve-conflict`, resolution);
+                await queryClient.refetchQueries({ queryKey: ["entries"] });
+                await queryClient.invalidateQueries({ queryKey: ["revisions"] });
+                setRemoteAheadVersion(null);
+                setEditorGeneration((n) => n + 1);
+              }}
               onDirtyChange={setIsEditorDirty}
               draftKey={`labo:draft:${selectedEntry.id}`}
-              banner={
-                remoteAheadVersion && isEditorDirty && !saveEntry.isPending ? (
-                  <div className="flex items-center justify-between bg-amber-50 dark:bg-amber-900/30 border-b border-amber-200 dark:border-amber-800 px-4 py-1.5 text-xs text-amber-800 dark:text-amber-200">
-                    <span>
-                      Newer version detected (v{remoteAheadVersion}). Auto-save is paused. Reloading keeps
-                      your changes as a local draft you can restore.
-                    </span>
-                    <button
-                      className="font-medium underline hover:no-underline"
-                      onClick={async () => {
-                        await queryClient.refetchQueries({ queryKey: ["entries"] });
-                        setRemoteAheadVersion(null);
-                        setEditorGeneration((n) => n + 1);
-                      }}
-                    >
-                      Reload latest
-                    </button>
-                  </div>
-                ) : undefined
-              }
               onSave={async (payload) => {
                 try {
                   const { entry } = await saveEntry.mutateAsync({
@@ -1392,24 +1383,14 @@ export function WorkspacePage() {
                     // the editor), never the latest version seen via SSE.
                     expected_version: payload.expected_version,
                   });
-                  return entry.version;
+                  return { version: entry.version, updated_at: entry.updated_at };
                 } catch (error) {
                   if (isAxiosError(error) && error.response?.status === 409) {
                     const currentVersion = error.response.data?.detail?.current_version;
-                    if (typeof currentVersion === "number") {
-                      setRemoteAheadVersion(currentVersion);
-                    }
-
-                    if (payload.checkpoint) {
-                      const reload = window.confirm(
-                        "This entry changed on another session. Reload the latest version now?",
-                      );
-                      if (reload) {
-                        await queryClient.refetchQueries({ queryKey: ["entries"] });
-                        setRemoteAheadVersion(null);
-                        setEditorGeneration((n) => n + 1);
-                      }
-                    }
+                    // Shows the conflict banner (with resolution choices) in the editor.
+                    setRemoteAheadVersion(
+                      typeof currentVersion === "number" ? currentVersion : selectedEntry.version + 1,
+                    );
                   }
                   // Always reject: the editor must keep the changes marked
                   // unsaved (and in its local draft) rather than treat a

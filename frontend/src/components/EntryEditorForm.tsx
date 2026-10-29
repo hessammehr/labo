@@ -87,6 +87,19 @@ type SavePayload = {
   expected_version?: number;
 };
 
+/** Server state after a successful save; becomes the base for the next save. */
+export type SaveResult = { version: number; updated_at: string };
+
+export type ConflictResolutionPayload = {
+  choice: "mine" | "theirs";
+  title: string;
+  content_blocks: Array<Record<string, unknown>>;
+  /** The shared ancestor this editor and the other one diverged from. */
+  base_version?: number;
+  base_content_blocks: Array<Record<string, unknown>>;
+  base_at?: string;
+};
+
 export type AttachmentDropData = {
   attachmentId: string;
   filename: string;
@@ -100,14 +113,21 @@ type EntryEditorFormProps = {
   /** Server version of initialContent. Sent with saves so stale edits get a 409
    *  instead of overwriting newer content. */
   initialVersion?: number;
+  /** Server updated_at of initialContent (when the shared ancestor was written). */
+  initialUpdatedAt?: string;
   isSaving?: boolean;
   readOnly?: boolean;
   suspendAutoSave?: boolean;
+  /** Set when a newer server version conflicts with unsaved local edits. */
+  conflictVersion?: number | null;
+  /** Resolve a conflict; the losing version is kept as a revision server-side.
+   *  The caller is expected to reload the editor afterwards. */
+  onResolveConflict?: (payload: ConflictResolutionPayload) => Promise<void>;
   banner?: React.ReactNode;
   /** Must reject if the save did not reach the server — the editor then keeps
    *  the changes marked unsaved and shows an error. Resolves with the new
    *  server version, which becomes the base for the next save. */
-  onSave: (payload: SavePayload) => Promise<number | void>;
+  onSave: (payload: SavePayload) => Promise<SaveResult | void>;
   onDirtyChange?: (dirty: boolean) => void;
   /** localStorage key for crash/failure-safe drafts of unsaved changes. */
   draftKey?: string;
@@ -195,6 +215,9 @@ export function EntryEditorForm({
   initialTitle = "",
   initialContent,
   initialVersion,
+  initialUpdatedAt,
+  conflictVersion = null,
+  onResolveConflict,
   isSaving = false,
   readOnly = false,
   suspendAutoSave = false,
@@ -315,6 +338,9 @@ export function EntryEditorForm({
   // Version the editor content is based on — NOT the latest version seen via
   // SSE, otherwise a stale tab would claim to be current and overwrite.
   const baseVersionRef = useRef(initialVersion);
+  // When the base version was written \u2014 i.e. where a divergence starts.
+  const baseUpdatedAtRef = useRef(initialUpdatedAt);
+  const [resolving, setResolving] = useState(false);
   const autoSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -418,8 +444,11 @@ export function EntryEditorForm({
         checkpoint,
         expected_version: baseVersionRef.current,
       })
-        .then((newVersion) => {
-          if (typeof newVersion === "number") baseVersionRef.current = newVersion;
+        .then((result) => {
+          if (result) {
+            baseVersionRef.current = result.version;
+            baseUpdatedAtRef.current = result.updated_at;
+          }
           savedSnapshotRef.current = sent;
           setSaveError(null);
           recomputeDirty();
@@ -431,7 +460,9 @@ export function EntryEditorForm({
         })
         .catch((err: unknown) => {
           console.error("Entry save failed", err);
-          setSaveError(describeSaveError(err));
+          const status = (err as { response?: { status?: number } })?.response?.status;
+          // Conflicts get their own (yellow) banner with resolution choices.
+          setSaveError(status === 409 ? null : describeSaveError(err));
           flushDraft();
         })
         .finally(() => {
@@ -458,6 +489,42 @@ export function EntryEditorForm({
 
   const flushDraftRef = useRef(flushDraft);
   flushDraftRef.current = flushDraft;
+
+  const resolveConflict = useCallback(
+    async (choice: "mine" | "theirs") => {
+      if (!onResolveConflict || resolving) return;
+      if (autoSaveTimer.current) {
+        clearTimeout(autoSaveTimer.current);
+        autoSaveTimer.current = null;
+      }
+      setResolving(true);
+      const content_blocks = editor.document as unknown as Array<Record<string, unknown>>;
+      try {
+        await onResolveConflict({
+          choice,
+          title: titleRef.current,
+          content_blocks,
+          base_version: baseVersionRef.current,
+          // Last content this editor knew the server had = the shared ancestor.
+          base_content_blocks: JSON.parse(savedSnapshotRef.current.content || "[]"),
+          base_at: baseUpdatedAtRef.current,
+        });
+        // Both versions are now on the server (one live, one as a revision).
+        savedSnapshotRef.current = { title: titleRef.current, content: JSON.stringify(content_blocks) };
+        setDirty(false);
+        setSaveError(null);
+        if (draftTimer.current) clearTimeout(draftTimer.current);
+        if (draftKeyRef.current) clearDraft(draftKeyRef.current);
+      } catch (err) {
+        console.error("Conflict resolution failed", err);
+        setSaveError(describeSaveError(err));
+        flushDraft();
+      } finally {
+        setResolving(false);
+      }
+    },
+    [editor, onResolveConflict, resolving, setDirty, flushDraft],
+  );
 
   // Flush pending auto-save and draft on unmount (entry switch, reload, preview).
   useEffect(() => {
@@ -566,6 +633,30 @@ export function EntryEditorForm({
   return (
     <div className="flex h-full flex-col">
       {banner}
+      {conflictVersion != null && !readOnly && (
+        <div className="flex items-center justify-between gap-3 bg-amber-50 dark:bg-amber-900/30 border-b border-amber-200 dark:border-amber-800 px-4 py-1.5 text-xs text-amber-800 dark:text-amber-200">
+          <span>
+            This entry was changed elsewhere (v{conflictVersion}) while you were editing. Auto-save
+            is paused. Whichever version you don&apos;t keep is saved to Revisions.
+          </span>
+          <span className="flex shrink-0 gap-3">
+            <button
+              className="font-medium underline hover:no-underline disabled:opacity-50"
+              disabled={resolving}
+              onClick={() => resolveConflict("mine")}
+            >
+              Keep my version
+            </button>
+            <button
+              className="font-medium underline hover:no-underline disabled:opacity-50"
+              disabled={resolving}
+              onClick={() => resolveConflict("theirs")}
+            >
+              Use the other version
+            </button>
+          </span>
+        </div>
+      )}
       {draftOffer && (
         <div className="flex items-center justify-between gap-3 bg-amber-50 dark:bg-amber-900/30 border-b border-amber-200 dark:border-amber-800 px-4 py-1.5 text-xs text-amber-800 dark:text-amber-200">
           <span>

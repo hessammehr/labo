@@ -1,4 +1,4 @@
-.PHONY: help dev dev-backend dev-frontend run serve serve-bg serve-off migrate migrate-new test lint fmt build-frontend clean export import
+.PHONY: help dev dev-backend dev-frontend run serve serve-bg serve-off migrate migrate-new test test-e2e lint fmt build-frontend clean export import
 
 BACKEND_DIR := backend
 FRONTEND_DIR := frontend
@@ -52,6 +52,9 @@ migrate-new: ## Create a new migration (usage: make migrate-new msg="description
 
 test: ## Run backend tests
 	cd $(BACKEND_DIR) && uv run --extra dev pytest -v
+
+test-e2e: build-frontend ## Run browser end-to-end tests (isolated server + temp data dir)
+	cd $(BACKEND_DIR) && uv run --extra dev --extra e2e pytest e2e -v
 
 lint: ## Lint backend code
 	cd $(BACKEND_DIR) && uvx ruff check .

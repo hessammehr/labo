@@ -354,6 +354,66 @@ class TestEntries:
         assert detail["message"] == "Entry was modified by someone else"
         assert "current_version" in detail
 
+    def _diverged_entry(self, client):
+        """Entry at v2 ('theirs') whose shared ancestor with 'mine' is v1."""
+        _register(client)
+        _login(client)
+        nb = client.post("/api/notebooks/", json={"title": "NB"}).json()
+        base = [{"type": "paragraph", "text": "base"}]
+        entry = client.post(
+            "/api/entries/",
+            json={"notebook_id": nb["id"], "title": "E", "content_blocks": base},
+        ).json()
+        theirs = [{"type": "paragraph", "text": "theirs"}]
+        client.put(f"/api/entries/{entry['id']}", json={"content_blocks": theirs})
+        return entry, base, theirs
+
+    def test_resolve_conflict_keep_mine_sets_theirs_aside(self, client):
+        entry, base, theirs = self._diverged_entry(client)
+        mine = [{"type": "paragraph", "text": "mine"}]
+        resp = client.post(
+            f"/api/entries/{entry['id']}/resolve-conflict",
+            json={
+                "choice": "mine",
+                "title": "E-mine",
+                "content_blocks": mine,
+                "base_version": entry["version"],
+                "base_content_blocks": base,
+                "base_at": entry["updated_at"],
+            },
+        )
+        assert resp.status_code == 200
+        assert resp.json()["content_blocks"] == mine
+        assert resp.json()["title"] == "E-mine"
+        assert resp.json()["version"] == 3
+
+        revs = client.get(f"/api/entries/{entry['id']}/revisions").json()
+        conflict = [r for r in revs if r["kind"] == "conflict"]
+        assert len(conflict) == 1
+        assert conflict[0]["content_blocks"] == theirs
+        assert conflict[0]["base_version"] == entry["version"]
+        assert conflict[0]["base_content_blocks"] == base
+        assert conflict[0]["base_at"] is not None
+
+    def test_resolve_conflict_use_theirs_sets_mine_aside(self, client):
+        entry, base, theirs = self._diverged_entry(client)
+        mine = [{"type": "paragraph", "text": "mine"}]
+        resp = client.post(
+            f"/api/entries/{entry['id']}/resolve-conflict",
+            json={"choice": "theirs", "content_blocks": mine, "base_version": 1, "base_content_blocks": base},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["content_blocks"] == theirs
+        assert resp.json()["version"] == 2  # untouched
+
+        revs = client.get(f"/api/entries/{entry['id']}/revisions").json()
+        conflict = [r for r in revs if r["kind"] == "conflict"]
+        assert [r["content_blocks"] for r in conflict] == [mine]
+
+        # The set-aside version can be brought back via the normal restore.
+        resp = client.post(f"/api/entries/{entry['id']}/revisions/{conflict[0]['id']}/restore")
+        assert resp.json()["content_blocks"] == mine
+
     def test_conflict_is_logged_to_file(self, client):
         # Rejected saves must leave a persistent, timestamped trace.
         import logging

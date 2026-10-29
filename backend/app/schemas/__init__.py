@@ -3,7 +3,7 @@ from typing import Literal
 
 from pydantic import BaseModel, EmailStr
 
-RevisionKind = Literal["manual", "auto", "before_restore"]
+RevisionKind = Literal["manual", "auto", "before_restore", "conflict"]
 
 
 # --- Auth ---
@@ -80,6 +80,24 @@ class EntryUpdate(BaseModel):
     checkpoint: bool = False
 
 
+class ConflictResolution(BaseModel):
+    """Resolve a save conflict without losing either version.
+
+    choice="mine":   the server's current content is set aside as a conflict
+                     revision, then replaced with content_blocks/title.
+    choice="theirs": content_blocks is set aside as a conflict revision; the
+                     entry itself is left untouched.
+    base_*: the shared ancestor both editors diverged from.
+    """
+
+    choice: Literal["mine", "theirs"]
+    title: str | None = None
+    content_blocks: list[dict]
+    base_version: int | None = None
+    base_content_blocks: list[dict] | None = None
+    base_at: datetime | None = None
+
+
 class EntryOut(BaseModel):
     id: str
     notebook_id: str
@@ -103,6 +121,9 @@ class EntryRevisionOut(BaseModel):
     kind: RevisionKind
     change_summary: str
     created_at: datetime
+    base_version: int | None = None
+    base_content_blocks: list[dict] | None = None
+    base_at: datetime | None = None
 
     model_config = {"from_attributes": True}
 
