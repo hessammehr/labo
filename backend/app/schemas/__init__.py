@@ -78,6 +78,8 @@ class EntryUpdate(BaseModel):
     expected_version: int | None = None
     change_summary: str = ""
     checkpoint: bool = False
+    # Record the resulting state as a revision (editor closed / tab closed).
+    seal: bool = False
 
 
 class ConflictResolution(BaseModel):

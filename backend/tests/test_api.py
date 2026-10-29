@@ -197,7 +197,8 @@ class TestEntries:
         resp = client.get(f"/api/entries/{entry_id}/revisions")
         assert len(resp.json()) == 0
 
-        # Title-only update → no revision even with checkpoint
+        # Checkpoint with no content change still records the current state
+        # (autosave usually got there first) — revisions are states in time.
         resp = client.put(
             f"/api/entries/{entry_id}",
             json={"title": "Exp 1 (v2)", "checkpoint": True},
@@ -205,8 +206,12 @@ class TestEntries:
         assert resp.json()["title"] == "Exp 1 (v2)"
         assert resp.json()["version"] == 3
 
-        resp = client.get(f"/api/entries/{entry_id}/revisions")
-        assert len(resp.json()) == 0
+        revisions = client.get(f"/api/entries/{entry_id}/revisions").json()
+        assert [r["content_blocks"] for r in revisions] == [[{"type": "text", "text": "hello v2"}]]
+
+        # Repeating it with nothing changed doesn't duplicate the revision.
+        client.put(f"/api/entries/{entry_id}", json={"checkpoint": True})
+        assert len(client.get(f"/api/entries/{entry_id}/revisions").json()) == 1
 
         # Checkpoint save with content → creates revision
         resp = client.put(
@@ -222,11 +227,11 @@ class TestEntries:
 
         resp = client.get(f"/api/entries/{entry_id}/revisions")
         revisions = resp.json()
-        assert len(revisions) == 1
+        assert len(revisions) == 2
         assert revisions[0]["kind"] == "manual"
         assert revisions[0]["change_summary"] == "manual save"
-        # Revision stores the state *before* the checkpoint
-        assert revisions[0]["content_blocks"] == [{"type": "text", "text": "hello v2"}]
+        # Revision stores the state *after* the checkpoint
+        assert revisions[0]["content_blocks"] == [{"type": "text", "text": "hello v3"}]
 
     def test_auto_checkpoint_after_idle_gap(self, client, db):
         from datetime import timedelta
@@ -301,8 +306,8 @@ class TestEntries:
         ).json()
         entry_id = entry["id"]
 
-        # Idle gap, then an explicit checkpoint — should yield exactly one
-        # revision (with the user's summary), not one auto + one explicit.
+        # Idle gap, then an explicit checkpoint: two distinct states are kept —
+        # the one left behind before the break (auto) and the checkpoint.
         db_entry = db.query(Entry).filter(Entry.id == entry_id).first()
         db_entry.updated_at = _utcnow() - timedelta(minutes=15)
         db.commit()
@@ -316,8 +321,10 @@ class TestEntries:
             },
         )
         revisions = client.get(f"/api/entries/{entry_id}/revisions").json()
-        assert len(revisions) == 1
-        assert revisions[0]["kind"] == "manual"
+        assert [(r["kind"], r["content_blocks"][0]["text"]) for r in revisions] == [
+            ("manual", "v2"),
+            ("auto", "v1"),
+        ]
         assert revisions[0]["change_summary"] == "manual"
 
     def test_rejects_stale_entry_update(self, client):
@@ -470,6 +477,40 @@ class TestEntries:
         assert resp.status_code == 200
         assert resp.json()["version"] == 2
 
+    def test_seal_records_state_once(self, client):
+        _register(client)
+        _login(client)
+        nb = client.post("/api/notebooks/", json={"title": "NB"}).json()
+        entry = client.post(
+            "/api/entries/",
+            json={"notebook_id": nb["id"], "title": "E", "content_blocks": [{"type": "text", "text": "v1"}]},
+        ).json()
+        url = f"/api/entries/{entry['id']}"
+
+        # Seal alone (editor closed after autosave) records the current state.
+        resp = client.put(url, json={"seal": True})
+        assert resp.status_code == 200 and resp.json()["version"] == 1
+        # Seal with content (closed before autosave) saves and records it.
+        client.put(
+            url,
+            json={"content_blocks": [{"type": "text", "text": "v2"}], "seal": True, "expected_version": 1},
+        )
+        # Sealing again without changes is a no-op.
+        client.put(url, json={"seal": True})
+        revisions = client.get(f"{url}/revisions").json()
+        assert [(r["kind"], r["content_blocks"][0]["text"]) for r in revisions] == [
+            ("auto", "v2"),
+            ("auto", "v1"),
+        ]
+
+        # A stale sealed save is rejected like any other and records nothing.
+        resp = client.put(
+            url,
+            json={"content_blocks": [{"type": "text", "text": "v3"}], "seal": True, "expected_version": 1},
+        )
+        assert resp.status_code == 409
+        assert len(client.get(f"{url}/revisions").json()) == 2
+
     def test_restore_revision(self, client):
         _register(client)
         _login(client)
@@ -482,10 +523,11 @@ class TestEntries:
         ).json()
         entry_id = entry["id"]
 
-        # Checkpoint save → creates revision with v1
+        # Checkpoint → revision with the current state (v1), then autosave v2
+        client.put(f"/api/entries/{entry_id}", json={"checkpoint": True})
         client.put(
             f"/api/entries/{entry_id}",
-            json={"content_blocks": [{"type": "text", "text": "v2"}], "checkpoint": True},
+            json={"content_blocks": [{"type": "text", "text": "v2"}]},
         )
 
         revisions = client.get(f"/api/entries/{entry_id}/revisions").json()

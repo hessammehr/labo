@@ -28,7 +28,11 @@ import {
   X,
 } from "lucide-react";
 
-import { EntryEditorForm, type AttachmentDropData } from "../components/EntryEditorForm";
+import {
+  EntryEditorForm,
+  type AttachmentDropData,
+  type SealPayload,
+} from "../components/EntryEditorForm";
 import { LabBook, LabBookPlus } from "../components/icons";
 import { usePanels } from "../components/AppShell";
 import { RevisionsPanel, type Revision } from "../components/RevisionsPanel";
@@ -40,6 +44,8 @@ import { useEntryEvents } from "../lib/useEntryEvents";
 import { api } from "../lib/api";
 import { useSearchSubscribe } from "../lib/searchContext";
 import type { Attachment, Entry, Notebook, SearchResult } from "../lib/types";
+
+const LAST_ENTRY_KEY = "labo:lastEntry";
 
 type ContextMenuState =
   | {
@@ -103,7 +109,14 @@ export function WorkspacePage() {
       }
     }
   );
-  const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
+  // Reopen the last entry (falls back to the first entry if it's gone).
+  const [selectedEntryId, setSelectedEntryId] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(LAST_ENTRY_KEY);
+    } catch {
+      return null;
+    }
+  });
   const [editorGeneration, setEditorGeneration] = useState(0);
   const [previewRevision, setPreviewRevision] = useState<Revision | null>(null);
   const [isEditorDirty, setIsEditorDirty] = useState(false);
@@ -194,6 +207,12 @@ export function WorkspacePage() {
   // Helper: switch entry and clear dependent state.
   const selectEntry = (entryId: string | null) => {
     setSelectedEntryId(entryId);
+    try {
+      if (entryId) localStorage.setItem(LAST_ENTRY_KEY, entryId);
+      else localStorage.removeItem(LAST_ENTRY_KEY);
+    } catch {
+      // storage unavailable: just don't remember
+    }
     setSelectedAttachmentId(null);
     setPreviewRevision(null);
     setIsEditorDirty(false);
@@ -571,6 +590,33 @@ export function WorkspacePage() {
       }
     },
   });
+
+  // Record an edited entry's state as a revision when it's left or the tab
+  // closes. Best effort: unsaved content is in the editor's local draft anyway.
+  const sealEntry = async (entryId: string, payload: SealPayload, keepalive: boolean) => {
+    const body = { ...payload, seal: true };
+    try {
+      if (keepalive) {
+        let json = JSON.stringify(body);
+        // keepalive bodies are capped at 64 KB; fall back to sealing the
+        // server's (autosaved) state.
+        if (json.length > 60_000) json = JSON.stringify({ seal: true });
+        await fetch(`/api/entries/${entryId}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: json,
+          keepalive: true,
+          credentials: "same-origin",
+        });
+        return;
+      }
+      await api.put(`/entries/${entryId}`, body, { timeout: 20_000 });
+      await queryClient.invalidateQueries({ queryKey: ["entries"] });
+      await queryClient.invalidateQueries({ queryKey: ["revisions"] });
+    } catch {
+      // ignore (see above)
+    }
+  };
 
   const orderedNotebooks = notebooksQuery.data ?? [];
 
@@ -1370,6 +1416,7 @@ export function WorkspacePage() {
                 setRemoteAheadVersion(null);
                 setEditorGeneration((n) => n + 1);
               }}
+              onSeal={(payload, { keepalive }) => sealEntry(selectedEntry.id, payload, keepalive)}
               onDirtyChange={setIsEditorDirty}
               draftKey={`labo:draft:${selectedEntry.id}`}
               onSave={async (payload) => {

@@ -58,6 +58,31 @@ class MarkdownParseResponse(BaseModel):
     title: str | None
 
 
+def _snapshot(
+    db: Session, entry: Entry, user: User, content: list | None, kind: str, summary: str = ""
+) -> int:
+    """Record `content` as a revision unless it equals the latest one. Returns 1 if added."""
+    latest = (
+        db.query(EntryRevision)
+        .filter(EntryRevision.entry_id == entry.id, EntryRevision.kind != "conflict")
+        .order_by(EntryRevision.created_at.desc(), EntryRevision.id.desc())
+        .first()
+    )
+    if latest is not None and latest.content_blocks == content:
+        return 0
+    db.add(
+        EntryRevision(
+            entry_id=entry.id,
+            author_id=user.id,
+            content_blocks=content or [],
+            kind=kind,
+            change_summary=summary,
+        )
+    )
+    db.flush()
+    return 1
+
+
 def _notify_entry_version(db: Session, entry: Entry) -> None:
     recipient_ids = {
         row[0]
@@ -422,7 +447,7 @@ def update_entry(
 
     incoming_fields = body.model_dump(
         exclude_unset=True,
-        exclude={"change_summary", "checkpoint", "expected_version"},
+        exclude={"change_summary", "checkpoint", "expected_version", "seal"},
     )
 
     # Only treat fields as changed if the value actually differs.
@@ -455,38 +480,43 @@ def update_entry(
             },
         )
 
-    # Decide whether this update should produce a revision. Two cases:
-    #  1. Explicit checkpoint save that changes content_blocks.
-    #  2. Auto-checkpoint: a non-checkpoint save that changes content_blocks
-    #     after a long idle gap. We anchor on entry.updated_at, which is
-    #     bumped by every save (autosave or checkpoint), so continuous
-    #     editing never triggers it but resuming after a break does.
+    # Revisions are states of the entry at a point in time. An update can
+    # produce up to two:
+    #  1. Idle auto-checkpoint: content changes after a long idle gap, so the
+    #     state left behind before the break is kept. We anchor on
+    #     entry.updated_at, which every save bumps, so continuous editing never
+    #     triggers it but resuming after a break does.
+    #  2. checkpoint ("Create revision") or seal (editor closed / tab closed):
+    #     the state *after* this update, even if this request changed nothing
+    #     (autosave usually got there first).
+    # Both are skipped when identical to the latest revision.
     # SQLite drops tzinfo on read, so normalise to UTC-aware before comparing.
     last_touched = entry.updated_at
     if last_touched is not None and last_touched.tzinfo is None:
         last_touched = last_touched.replace(tzinfo=timezone.utc)
-    should_snapshot = "content_blocks" in changed_fields and (
-        body.checkpoint
-        or (
-            last_touched is not None
-            and _utcnow() - last_touched >= AUTO_CHECKPOINT_INTERVAL
-        )
-    )
-    if should_snapshot:
-        revision = EntryRevision(
-            entry_id=entry.id,
-            author_id=user.id,
-            content_blocks=entry.content_blocks,
-            kind="manual" if body.checkpoint else "auto",
-            change_summary=body.change_summary if body.checkpoint else "",
-        )
-        db.add(revision)
+    revisions_created = 0
+    if (
+        "content_blocks" in changed_fields
+        and last_touched is not None
+        and _utcnow() - last_touched >= AUTO_CHECKPOINT_INTERVAL
+    ):
+        revisions_created += _snapshot(db, entry, user, entry.content_blocks, "auto")
 
     for field, value in changed_fields.items():
         setattr(entry, field, value)
 
     if changed_fields:
         entry.version += 1
+
+    if body.checkpoint or body.seal:
+        revisions_created += _snapshot(
+            db,
+            entry,
+            user,
+            entry.content_blocks,
+            "manual" if body.checkpoint else "auto",
+            body.change_summary if body.checkpoint else "",
+        )
 
     db.commit()
     db.refresh(entry)
@@ -497,9 +527,11 @@ def update_entry(
             user.id,
             entry.version,
             sorted(changed_fields),
-            should_snapshot,
+            revisions_created,
         )
         _notify_entry_version(db, entry)
+    elif revisions_created:
+        logger.info("Entry revision: entry=%s user=%s version=%s", entry.id, user.id, entry.version)
     return entry
 
 

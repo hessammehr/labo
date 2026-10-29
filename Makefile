@@ -3,6 +3,8 @@
 BACKEND_DIR := backend
 FRONTEND_DIR := frontend
 UVICORN := uv run python -m uvicorn
+# Long-lived SSE connections otherwise block shutdown until a second Ctrl-C.
+GRACEFUL := --timeout-graceful-shutdown 2
 
 # Read LABO_DATA_DIR from backend/.env if it exists, default to backend/data
 -include $(BACKEND_DIR)/.env
@@ -28,7 +30,7 @@ dev-frontend: ## Run frontend dev server
 	cd $(FRONTEND_DIR) && bun run --bun dev -- --host 127.0.0.1 --port 5173
 
 run: ## Run backend server (production)
-	cd $(BACKEND_DIR) && $(UVICORN) app.main:app --host 127.0.0.1 --port 8000
+	cd $(BACKEND_DIR) && $(UVICORN) app.main:app --host 127.0.0.1 --port 8000 $(GRACEFUL)
 
 build-frontend: ## Build frontend static bundle
 	cd $(FRONTEND_DIR) && bun run --bun build
@@ -36,7 +38,7 @@ build-frontend: ## Build frontend static bundle
 serve: ## Run server and expose over HTTPS via Tailscale
 	@tailscale serve --bg --https=443 http://127.0.0.1:8000
 	@trap 'tailscale serve --bg off' INT TERM EXIT; \
-	cd $(BACKEND_DIR) && $(UVICORN) app.main:app --host 127.0.0.1 --port 8000
+	cd $(BACKEND_DIR) && $(UVICORN) app.main:app --host 127.0.0.1 --port 8000 $(GRACEFUL)
 
 serve-dev: ## Serve dev servers over Tailscale with auto-reload
 	@tailscale serve --bg --https=443 http://127.0.0.1:5173

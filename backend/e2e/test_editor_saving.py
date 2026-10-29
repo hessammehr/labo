@@ -7,7 +7,7 @@ saves, offline/failed saves, closing the tab, and two editors diverging.
 import re
 import time
 
-from conftest import blocks_text, editor_text, type_in
+from conftest import blocks_text, editor_text, paragraph, type_in
 from playwright.sync_api import Page, expect
 
 SAVE_ERROR = "Changes not saved"
@@ -42,8 +42,14 @@ def test_leaving_immediately_keeps_draft_and_offers_restore(lab):
     page = lab.open()
     page.on("dialog", lambda d: d.accept())  # user insists on leaving
     type_in(page, "left-immediately")
+    # Normally the tab-close seal saves the content. Make it fail: another
+    # session edits the entry first, so the final save is rejected (409) and
+    # only the local draft is left. (Offline emulation doesn't cover
+    # keepalive requests, so it can't be used here.)
+    lab.put(lab.entry_id, content_blocks=[paragraph("other-session")])
     page.goto("about:blank")  # well before autosave (2 s) and draft debounce
-    assert lab.entry_text() == ""
+    page.wait_for_timeout(500)
+    assert lab.entry_text() == "other-session"
 
     page2 = lab.open()
     expect(page2.get_by_text(DRAFT_FOUND)).to_be_visible()

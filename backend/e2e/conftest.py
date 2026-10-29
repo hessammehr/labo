@@ -102,11 +102,18 @@ class Lab:
             f"{base_url}/api/auth/register",
             data={"name": "E2E", "email": email, "password": "secret123"},
         ).ok
-        nb = api.post(f"{base_url}/api/notebooks/", data={"title": "NB"}).json()
-        self.entry_id = api.post(
-            f"{base_url}/api/entries/",
-            data={"notebook_id": nb["id"], "title": "Entry", "content_blocks": []},
+        self.notebook_id = api.post(f"{base_url}/api/notebooks/", data={"title": "NB"}).json()["id"]
+        self.entry_id = self.create_entry("Entry")
+
+    def create_entry(self, title: str, text: str | None = None) -> str:
+        blocks = [paragraph(text)] if text else []
+        return self.context.request.post(
+            f"{self.base_url}/api/entries/",
+            data={"notebook_id": self.notebook_id, "title": title, "content_blocks": blocks},
         ).json()["id"]
+
+    def put(self, entry_id: str, **body) -> dict:
+        return self.context.request.put(f"{self.base_url}/api/entries/{entry_id}", data=body).json()
 
     def open(self) -> Page:
         page = self.context.new_page()
@@ -128,8 +135,13 @@ class Lab:
     def entry_text(self) -> str:
         return blocks_text(self.entry()["content_blocks"])
 
-    def revisions(self) -> list[dict]:
-        return self.context.request.get(f"{self.base_url}/api/entries/{self.entry_id}/revisions").json()
+    def revisions(self, entry_id: str | None = None) -> list[dict]:
+        eid = entry_id or self.entry_id
+        return self.context.request.get(f"{self.base_url}/api/entries/{eid}/revisions").json()
+
+
+def paragraph(text: str) -> dict:
+    return {"type": "paragraph", "content": [{"type": "text", "text": text, "styles": {}}]}
 
 
 def blocks_text(blocks) -> str:

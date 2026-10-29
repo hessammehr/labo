@@ -100,6 +100,12 @@ export type ConflictResolutionPayload = {
   base_at?: string;
 };
 
+export type SealPayload = {
+  title?: string;
+  content_blocks?: Array<Record<string, unknown>>;
+  expected_version?: number;
+};
+
 export type AttachmentDropData = {
   attachmentId: string;
   filename: string;
@@ -123,6 +129,10 @@ type EntryEditorFormProps = {
   /** Resolve a conflict; the losing version is kept as a revision server-side.
    *  The caller is expected to reload the editor afterwards. */
   onResolveConflict?: (payload: ConflictResolutionPayload) => Promise<void>;
+  /** Record the current state as a revision when an edited entry is left
+   *  (editor unmount) or the tab is closed (keepalive). Content is included
+   *  only if there are unsaved changes. Errors are swallowed by the caller. */
+  onSeal?: (payload: SealPayload, opts: { keepalive: boolean }) => Promise<void>;
   banner?: React.ReactNode;
   /** Must reject if the save did not reach the server — the editor then keeps
    *  the changes marked unsaved and shows an error. Resolves with the new
@@ -218,6 +228,7 @@ export function EntryEditorForm({
   initialUpdatedAt,
   conflictVersion = null,
   onResolveConflict,
+  onSeal,
   isSaving = false,
   readOnly = false,
   suspendAutoSave = false,
@@ -356,6 +367,10 @@ export function EntryEditorForm({
   draftKeyRef.current = draftKey;
 
   const dirtyRef = useRef(false);
+  // Whether the user changed anything in this editor session (seal only then).
+  const editedRef = useRef(false);
+  const onSealRef = useRef(onSeal);
+  onSealRef.current = onSeal;
   const savedSnapshotRef = useRef<{ title: string; content: string }>({
     title: initialTitle,
     content: "",
@@ -526,15 +541,34 @@ export function EntryEditorForm({
     [editor, onResolveConflict, resolving, setDirty, flushDraft],
   );
 
-  // Flush pending auto-save and draft on unmount (entry switch, reload, preview).
+  // Leaving an edited entry records its state as a revision; unsaved changes
+  // ride along in the same request (saved + recorded, or 409 \u2192 kept as draft).
+  const seal = useCallback(
+    (keepalive: boolean) => {
+      if (readOnly || !editedRef.current || !onSealRef.current) return;
+      const payload: SealPayload = dirtyRef.current
+        ? {
+            title: titleRef.current,
+            content_blocks: editor.document as unknown as Array<Record<string, unknown>>,
+            expected_version: baseVersionRef.current,
+          }
+        : {};
+      void onSealRef.current(payload, { keepalive });
+    },
+    [editor, readOnly],
+  );
+  const sealRef = useRef(seal);
+  sealRef.current = seal;
+
+  // On unmount (entry switch, revision preview, reload): keep the draft and seal.
   useEffect(() => {
     return () => {
       flushDraftRef.current();
       if (autoSaveTimer.current) {
         clearTimeout(autoSaveTimer.current);
         autoSaveTimer.current = null;
-        saveRef.current(false);
       }
+      sealRef.current(false);
     };
   }, []);
 
@@ -550,7 +584,10 @@ export function EntryEditorForm({
       flushDraftRef.current();
       return e.returnValue;
     };
-    const onPageHide = () => flushDraftRef.current();
+    const onPageHide = () => {
+      flushDraftRef.current();
+      sealRef.current(true);
+    };
     const onVisibility = () => {
       if (document.visibilityState === "hidden") flushDraftRef.current();
     };
@@ -570,14 +607,15 @@ export function EntryEditorForm({
     };
   }, [readOnly]);
 
-  const restoreDraft = useCallback(() => {
+  const restoreDraft = useCallback(async () => {
     if (!draftOffer) return;
+    // Record the server's version first, so restoring the draft over it is undoable.
+    await onSealRef.current?.({}, { keepalive: false });
     editor.replaceBlocks(editor.document, draftOffer.content_blocks as unknown as PartialBlock[]);
     titleRef.current = draftOffer.title;
     setTitle(draftOffer.title);
     setDraftOffer(null);
     recomputeDirty();
-    // Save as a checkpoint so the version being overwritten is kept as a revision.
     if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
     save(true);
   }, [draftOffer, editor, recomputeDirty, save]);
@@ -593,6 +631,7 @@ export function EntryEditorForm({
   useEffect(() => {
     if (readOnly) return;
     const unsubscribe = editor.onChange(() => {
+      editedRef.current = true;
       recomputeDirty();
       scheduleDraft();
       scheduleAutoSave();
@@ -611,6 +650,7 @@ export function EntryEditorForm({
       isFirstTitle.current = false;
       return;
     }
+    editedRef.current = true;
     scheduleDraft();
     scheduleAutoSave();
   }, [title, recomputeDirty, scheduleAutoSave, scheduleDraft, readOnly]);

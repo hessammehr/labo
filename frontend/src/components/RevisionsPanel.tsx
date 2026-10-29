@@ -22,9 +22,7 @@ export type Revision = {
 
 type RevisionRow = Revision & {
   diff: DiffSummary;
-  afterContent: Array<Record<string, unknown>>;
   sortAt: string;
-  isNewest: boolean;
 };
 
 export function RevisionsPanel({
@@ -85,40 +83,27 @@ export function RevisionsPanel({
     return map;
   }, [authorsQuery.data]);
 
-  // Linear history, newest-first:
-  // revision[i].content_blocks = state *before* that update.
-  // "after" for revision[i] is revision[i-1].content_blocks, except for
-  // i===0 where "after" is the current entry content.
+  // Each revision is a state of the entry at a point in time. A row shows
+  // that state: its diff is relative to the previous (older) state, and
+  // preview and restore both give exactly that state.
   //
-  // Conflict revisions are side branches, not part of that chain: each holds
-  // a set-aside version plus the shared ancestor it diverged from. They are
-  // diffed against that ancestor, previewed/restored as the set-aside version,
-  // and placed in the list at the point of divergence (base_at).
+  // Conflict revisions are side branches: a set-aside version plus the shared
+  // ancestor it diverged from. They are diffed against that ancestor and
+  // placed in the list at the point of divergence (base_at).
   const rows: RevisionRow[] = useMemo(() => {
     if (!entry || revisions.length === 0) return [];
-    const linear = revisions.filter((r) => r.kind !== "conflict");
-    const linearRows = linear.map((rev, i) => {
-      const before = rev.content_blocks;
-      const after =
-        i === 0
-          ? (entry.content_blocks as Record<string, unknown>[])
-          : linear[i - 1].content_blocks;
-      return {
-        ...rev,
-        diff: computeDiff(before, after),
-        afterContent: after,
-        sortAt: rev.created_at,
-        isNewest: i === 0,
-      };
-    });
+    const linear = revisions.filter((r) => r.kind !== "conflict"); // newest first
+    const linearRows = linear.map((rev, i) => ({
+      ...rev,
+      diff: computeDiff(linear[i + 1]?.content_blocks ?? [], rev.content_blocks),
+      sortAt: rev.created_at,
+    }));
     const conflictRows = revisions
       .filter((r) => r.kind === "conflict")
       .map((rev) => ({
         ...rev,
         diff: computeDiff(rev.base_content_blocks ?? [], rev.content_blocks),
-        afterContent: rev.content_blocks,
         sortAt: rev.base_at ?? rev.created_at,
-        isNewest: false,
       }));
     return [...linearRows, ...conflictRows].sort(
       (a, b) => new Date(b.sortAt).getTime() - new Date(a.sortAt).getTime(),
@@ -148,7 +133,6 @@ export function RevisionsPanel({
 
         {rows.map((rev) => {
           const isActive = activePreviewId === rev.id;
-          const isNewest = rev.isNewest;
           const isConflict = rev.kind === "conflict";
           return (
           <div
@@ -158,7 +142,7 @@ export function RevisionsPanel({
                 ? "bg-blue-50 dark:bg-blue-900/30"
                 : "hover:bg-slate-50 dark:hover:bg-slate-800/60"
             }`}
-            onClick={() => onPreview?.(isActive || isNewest ? null : { ...rev, content_blocks: rev.afterContent })}
+            onClick={() => onPreview?.(isActive ? null : rev)}
           >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 min-w-0">
