@@ -106,7 +106,6 @@ export function WorkspacePage() {
   const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
   const [editorGeneration, setEditorGeneration] = useState(0);
   const [previewRevision, setPreviewRevision] = useState<Revision | null>(null);
-  const [entryVersionById, setEntryVersionById] = useState<Record<string, number>>({});
   const [isEditorDirty, setIsEditorDirty] = useState(false);
   const [remoteAheadVersion, setRemoteAheadVersion] = useState<number | null>(null);
   const [expandedNotebookIds, setExpandedNotebookIds] = useState<Record<string, boolean>>({});
@@ -255,12 +254,6 @@ export function WorkspacePage() {
   }, [allEntries, selectedEntryId]);
 
   useEntryEvents((event) => {
-    setEntryVersionById((prev) => {
-      const known = prev[event.entry_id] ?? 0;
-      if (event.version <= known) return prev;
-      return { ...prev, [event.entry_id]: event.version };
-    });
-
     if (!selectedEntry || previewRevision) return;
     if (event.entry_id !== selectedEntry.id) return;
 
@@ -541,6 +534,9 @@ export function WorkspacePage() {
   });
 
   const saveEntry = useMutation({
+    // Default "online" mode silently *pauses* saves while the browser is
+    // offline; fail fast instead so the editor can show it and keep a draft.
+    networkMode: "always",
     mutationFn: async (payload: {
       id: string;
       title: string;
@@ -548,17 +544,22 @@ export function WorkspacePage() {
       checkpoint: boolean;
       expected_version?: number;
     }) => {
-      const { data } = await api.put<Entry>(`/entries/${payload.id}`, {
-        title: payload.title,
-        content_blocks: payload.content_blocks,
-        checkpoint: payload.checkpoint,
-        expected_version: payload.expected_version,
-        change_summary: payload.checkpoint ? "Saved in workspace" : "",
-      });
+      const { data } = await api.put<Entry>(
+        `/entries/${payload.id}`,
+        {
+          title: payload.title,
+          content_blocks: payload.content_blocks,
+          checkpoint: payload.checkpoint,
+          expected_version: payload.expected_version,
+          change_summary: payload.checkpoint ? "Saved in workspace" : "",
+        },
+        // A hung request (e.g. network dropped mid-flight) must fail visibly
+        // rather than block all further saves.
+        { timeout: 20_000 },
+      );
       return { entry: data, wasCheckpoint: payload.checkpoint };
     },
     onSuccess: async ({ entry, wasCheckpoint }) => {
-      setEntryVersionById((prev) => ({ ...prev, [entry.id]: entry.version }));
       if (selectedEntryId === entry.id) {
         setRemoteAheadVersion(null);
       }
@@ -1355,6 +1356,7 @@ export function WorkspacePage() {
               key={`${selectedEntry.id}-${editorGeneration}`}
               initialTitle={selectedEntry.title}
               initialContent={selectedEntry.content_blocks}
+              initialVersion={selectedEntry.version}
               isSaving={saveEntry.isPending}
               suspendAutoSave={Boolean(remoteAheadVersion && isEditorDirty && !saveEntry.isPending)}
               onDirtyChange={setIsEditorDirty}
@@ -1380,23 +1382,17 @@ export function WorkspacePage() {
                 ) : undefined
               }
               onSave={async (payload) => {
-                const doSave = async (expectedVersion?: number) => {
-                  await saveEntry.mutateAsync({
+                try {
+                  const { entry } = await saveEntry.mutateAsync({
                     id: selectedEntry.id,
                     title: payload.title,
                     content_blocks: payload.content_blocks,
                     checkpoint: payload.checkpoint,
-                    expected_version: expectedVersion,
+                    // The version the editor's content is based on (tracked by
+                    // the editor), never the latest version seen via SSE.
+                    expected_version: payload.expected_version,
                   });
-                };
-
-                const expectedVersion = Math.max(
-                  entryVersionById[selectedEntry.id] ?? 0,
-                  selectedEntry.version,
-                );
-
-                try {
-                  await doSave(expectedVersion);
+                  return entry.version;
                 } catch (error) {
                   if (isAxiosError(error) && error.response?.status === 409) {
                     const currentVersion = error.response.data?.detail?.current_version;

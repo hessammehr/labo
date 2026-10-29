@@ -83,6 +83,8 @@ type SavePayload = {
   title: string;
   content_blocks: Array<Record<string, unknown>>;
   checkpoint: boolean;
+  /** Server version this editor's content is based on (optimistic concurrency). */
+  expected_version?: number;
 };
 
 export type AttachmentDropData = {
@@ -95,13 +97,17 @@ export type AttachmentDropData = {
 type EntryEditorFormProps = {
   initialTitle?: string;
   initialContent?: Array<Record<string, unknown>>;
+  /** Server version of initialContent. Sent with saves so stale edits get a 409
+   *  instead of overwriting newer content. */
+  initialVersion?: number;
   isSaving?: boolean;
   readOnly?: boolean;
   suspendAutoSave?: boolean;
   banner?: React.ReactNode;
   /** Must reject if the save did not reach the server — the editor then keeps
-   *  the changes marked unsaved and shows an error. */
-  onSave: (payload: SavePayload) => Promise<void>;
+   *  the changes marked unsaved and shows an error. Resolves with the new
+   *  server version, which becomes the base for the next save. */
+  onSave: (payload: SavePayload) => Promise<number | void>;
   onDirtyChange?: (dirty: boolean) => void;
   /** localStorage key for crash/failure-safe drafts of unsaved changes. */
   draftKey?: string;
@@ -188,6 +194,7 @@ function useDarkMode(): boolean {
 export function EntryEditorForm({
   initialTitle = "",
   initialContent,
+  initialVersion,
   isSaving = false,
   readOnly = false,
   suspendAutoSave = false,
@@ -304,7 +311,10 @@ export function EntryEditorForm({
   // --- save helpers (disabled in readOnly mode) -----------------------
 
   const savingRef = useRef(false);
-  const rerunSaveRef = useRef(false);
+  const rerunSaveRef = useRef<null | "auto" | "checkpoint">(null);
+  // Version the editor content is based on — NOT the latest version seen via
+  // SSE, otherwise a stale tab would claim to be current and overwrite.
+  const baseVersionRef = useRef(initialVersion);
   const autoSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -389,7 +399,9 @@ export function EntryEditorForm({
       if (readOnly) return;
       if (savingRef.current) {
         // Don't drop the request: run again once the in-flight save settles.
-        rerunSaveRef.current = true;
+        if (checkpoint || !rerunSaveRef.current) {
+          rerunSaveRef.current = checkpoint ? "checkpoint" : "auto";
+        }
         return;
       }
       if (!checkpoint && (suspendAutoSave || !dirtyRef.current)) return;
@@ -400,8 +412,14 @@ export function EntryEditorForm({
       // must stay dirty.
       const sent = { title: titleRef.current, content: JSON.stringify(content_blocks) };
 
-      onSaveRef.current({ title: sent.title, content_blocks, checkpoint })
-        .then(() => {
+      onSaveRef.current({
+        title: sent.title,
+        content_blocks,
+        checkpoint,
+        expected_version: baseVersionRef.current,
+      })
+        .then((newVersion) => {
+          if (typeof newVersion === "number") baseVersionRef.current = newVersion;
           savedSnapshotRef.current = sent;
           setSaveError(null);
           recomputeDirty();
@@ -418,8 +436,11 @@ export function EntryEditorForm({
         })
         .finally(() => {
           savingRef.current = false;
-          if (rerunSaveRef.current) {
-            rerunSaveRef.current = false;
+          const rerun = rerunSaveRef.current;
+          rerunSaveRef.current = null;
+          if (rerun === "checkpoint") {
+            saveRef.current(true);
+          } else if (rerun === "auto") {
             if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
             autoSaveTimer.current = setTimeout(() => saveRef.current(false), AUTO_SAVE_DELAY);
           }
@@ -450,17 +471,36 @@ export function EntryEditorForm({
     };
   }, []);
 
-  // Warn before closing/reloading the tab with unsaved changes.
+  // Warn before closing/reloading the tab with unsaved changes, and make sure
+  // the draft hits localStorage even if the browser skips the prompt.
   useEffect(() => {
     if (readOnly) return;
-    const handler = (e: BeforeUnloadEvent) => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
       if (!dirtyRef.current) return;
-      flushDraftRef.current();
+      // Cancel first; some browsers only prompt with a non-empty returnValue.
       e.preventDefault();
-      e.returnValue = "";
+      e.returnValue = "You have unsaved changes.";
+      flushDraftRef.current();
+      return e.returnValue;
     };
-    window.addEventListener("beforeunload", handler);
-    return () => window.removeEventListener("beforeunload", handler);
+    const onPageHide = () => flushDraftRef.current();
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flushDraftRef.current();
+    };
+    // Retry promptly when connectivity returns.
+    const onOnline = () => {
+      if (dirtyRef.current) saveRef.current(false);
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("online", onOnline);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("beforeunload", onBeforeUnload);
+      window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("online", onOnline);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [readOnly]);
 
   const restoreDraft = useCallback(() => {
