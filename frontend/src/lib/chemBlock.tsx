@@ -40,7 +40,7 @@ type ChemBlockProps = ReactCustomBlockRenderProps<
 function ChemStructureRender(props: ChemBlockProps) {
   const { block, editor } = props;
   const { drawing, ket, svgPreview, showPreview, caption, textAlignment } = block.props;
-  const isEmpty = !drawing && !ket;
+  const isEmpty = !drawing && !ket && !svgPreview;
 
   const openEditor = () => {
     window.dispatchEvent(

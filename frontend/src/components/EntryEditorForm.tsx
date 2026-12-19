@@ -195,7 +195,7 @@ function describeSaveError(err: unknown): string {
   return "unknown error";
 }
 
-type StructureDraft = { blockId: string; drawing: string; ket: string; draftKey?: string };
+type StructureDraft = { blockId: string; drawing: string; ket: string; svgPreview: string; draftKey?: string };
 
 /** Read the current theme from the .dark class on <html> (Tailwind convention). */
 function useDarkMode(): boolean {
@@ -285,6 +285,7 @@ export function EntryEditorForm({
           blockId,
           drawing: block.props.drawing,
           ket: block.props.ket,
+          svgPreview: block.props.svgPreview,
           draftKey: draftKey ? `${draftKey}:structure:${blockId}` : undefined,
         });
       }
@@ -297,7 +298,8 @@ export function EntryEditorForm({
     if (!structure) return false;
     const block = editor.getBlock(structure.blockId);
     if (block?.type !== "chemStructure" ||
-        block.props.drawing !== structure.drawing || block.props.ket !== structure.ket) return false;
+        block.props.drawing !== structure.drawing || block.props.ket !== structure.ket ||
+        block.props.svgPreview !== structure.svgPreview) return false;
     editor.updateBlock(structure.blockId, {
       props: {
         drawing, svgPreview: svg, ket: "", smiles: "",
@@ -861,6 +863,7 @@ export function EntryEditorForm({
             key={structure.blockId}
             drawing={structure.drawing}
             ket={structure.ket}
+            svgPreview={structure.svgPreview}
             draftKey={structure.draftKey}
             onSave={saveStructure}
             onClose={() => setStructure(null)}

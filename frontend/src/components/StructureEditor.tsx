@@ -6,31 +6,39 @@ import { clearStructureDraft, readStructureDraft, writeStructureDraft } from "..
 type Props = {
   drawing: string;
   ket: string;
+  svgPreview: string;
   draftKey?: string;
   onSave: (drawing: string, svg: string) => boolean;
   onClose: () => void;
 };
 
-function loadDrawing(drawing: string, ket: string) {
-  try {
-    return {
-      document: drawing || (ket ? importKet(ket) : undefined),
-      error: "",
-    };
-  } catch {
-    return { document: undefined, error: "This legacy structure could not be converted. The original is still saved in the entry." };
-  }
+// Some historical snapshots retained only the SVG, including its editable source.
+function embeddedDrawing(svg: string) {
+  const xml = new DOMParser().parseFromString(svg, "image/svg+xml");
+  return xml.querySelector("svg > metadata#molsketch")?.textContent ?? "";
 }
 
-export default function StructureEditor({ drawing, ket, draftKey, onSave, onClose }: Props) {
+function loadDrawing(drawing: string, ket: string, svg: string) {
+  if (!drawing && !ket && !svg) return { document: undefined, error: "" };
+  try {
+    const document = drawing || (ket ? importKet(ket) : embeddedDrawing(svg));
+    // An unreadable initial document otherwise mounts as an editable blank canvas.
+    if (document && renderSvg(document)) return { document, error: "" };
+  } catch {
+    // Preserve the stored source and preview even if the editor cannot read them.
+  }
+  return { document: undefined, error: "This drawing could not be opened. The original is still saved in the entry." };
+}
+
+export default function StructureEditor({ drawing, ket, svgPreview, draftKey, onSave, onClose }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const source = drawing || ket;
+  const source = drawing || ket || svgPreview;
   const [initial] = useState(() => {
     const recovered = readStructureDraft(draftKey);
     if (recovered && recovered.document !== drawing) {
       return { ...recovered, error: "", recovered: true, retained: undefined };
     }
-    return { ...loadDrawing(drawing, ket), source, recovered: false, retained: recovered };
+    return { ...loadDrawing(drawing, ket, svgPreview), source, recovered: false, retained: recovered };
   });
   const stale = initial.source !== source;
   const [error, setError] = useState(initial.error);

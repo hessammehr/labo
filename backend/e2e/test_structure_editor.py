@@ -156,8 +156,8 @@ def test_create_reopen_and_edit_native_structure(lab):
     page = lab.open()
     page.get_by_text("Click to draw a structure", exact=True).click()
     modal = page.get_by_role("dialog", name="Edit chemical structure")
-    bonds = modal.locator("[data-bond]")
-    for count, x in [(6, 150), (12, 500)]:
+    bonds = modal.get_by_role("application").locator("[data-bond]")
+    for count, x in [(6, 150), (12, 100)]:
         modal.get_by_role("button", name="Benzene", exact=True).click()
         modal.get_by_role("application").click(position={"x": x, "y": 150})
         expect(bonds).to_have_count(count)
@@ -172,3 +172,29 @@ def test_create_reopen_and_edit_native_structure(lab):
         page.get_by_role("img", name="Chemical structure").click()
         expect(bonds).to_have_count(count)
         assert lab.entry()["content_blocks"][0]["props"] == props
+
+
+def test_open_a_snapshot_with_only_an_editable_svg(lab):
+    page, modal, canvas = _draw_structure_draft(lab)
+    with page.expect_response(
+        lambda r: r.request.method == "PUT" and r.url.endswith(f"/api/entries/{lab.entry_id}")
+    ):
+        modal.get_by_role("button", name="Save to entry").click()
+    props = {"svgPreview": lab.entry()["content_blocks"][0]["props"]["svgPreview"]}
+    lab.put(lab.entry_id, content_blocks=[{"type": "chemStructure", "props": props}])
+    page.reload()
+    page.get_by_role("img", name="Chemical structure").click()
+    expect(canvas.locator("[data-bond]")).to_have_count(7)
+    modal.get_by_role("button", name="Cancel", exact=True).click()
+    assert lab.entry()["content_blocks"][0]["props"] == props
+
+
+def test_unreadable_drawing_cannot_be_overwritten_by_an_empty_canvas(lab):
+    props = {"drawing": "truncated", "svgPreview": '<svg xmlns="http://www.w3.org/2000/svg"/>'}
+    lab.put(lab.entry_id, content_blocks=[{"type": "chemStructure", "props": props}])
+    page = lab.open()
+    page.get_by_role("img", name="Chemical structure").click()
+    modal = page.get_by_role("dialog", name="Edit chemical structure")
+    expect(modal.get_by_role("alert")).to_contain_text("could not be opened")
+    expect(modal.get_by_role("button", name="Save to entry")).to_be_disabled()
+    assert lab.entry()["content_blocks"][0]["props"] == props
