@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { MolsketchEditor, importKet, renderSvg } from "molsketch-cljs";
+import { MolsketchEditor, configurePdfWorker, importKet, renderSvg } from "molsketch-cljs";
 import "molsketch-cljs/style.css";
 import { clearStructureDraft, readStructureDraft, writeStructureDraft } from "../lib/structureDraft";
+
+if (import.meta.env.PROD) configurePdfWorker(import.meta.env.MOLSKETCH_PDF_WORKER);
 
 type Props = {
   drawing: string;

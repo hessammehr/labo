@@ -1,4 +1,4 @@
-.PHONY: help dev dev-backend dev-frontend run serve serve-bg serve-off migrate migrate-new test test-e2e lint fmt build-frontend clean export import
+.PHONY: install update-molsketch help dev dev-backend dev-frontend run serve serve-bg serve-off migrate migrate-new test test-e2e lint fmt build-frontend clean export import
 
 BACKEND_DIR := backend
 FRONTEND_DIR := frontend
@@ -15,10 +15,15 @@ LABO_DATA_DIR ?= $(BACKEND_DIR)/data
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-15s\033[0m %s\n", $$1, $$2}'
 
-install:
-	cd $(FRONTEND_DIR) && bun install
+install: ## Build the pinned editor and install locked frontend dependencies
+	uv run --quiet --no-project python scripts/molsketch.py
+	cd $(FRONTEND_DIR) && bun install --frozen-lockfile
 
-dev: ## Run backend + frontend dev servers
+update-molsketch: ## Test upstream Molsketch before advancing molsketch.version
+	uv run --quiet --no-project python scripts/molsketch.py update
+	$(MAKE) build-frontend
+
+dev: install ## Run backend + frontend dev servers
 	@set -e; \
 	trap 'kill 0' INT TERM EXIT; \
 	$(MAKE) dev-backend & \
@@ -29,12 +34,12 @@ dev-backend: ## Run backend dev server with reload
 	cd $(BACKEND_DIR) && $(UVICORN) app.main:app --reload --timeout-graceful-shutdown 1 --host 127.0.0.1 --port 8000
 
 dev-frontend: ## Run frontend dev server
-	cd $(FRONTEND_DIR) && bun run --bun dev -- --host 127.0.0.1 --port 5173
+	cd $(FRONTEND_DIR) && MOLSKETCH_DIR="$(abspath $(MOLSKETCH_DIR))" bun run --bun dev -- --host 127.0.0.1 --port 5173
 
 run: ## Run backend server (production)
 	cd $(BACKEND_DIR) && $(UVICORN) app.main:app --host 127.0.0.1 --port 8000 $(GRACEFUL)
 
-build-frontend: ## Build frontend static bundle
+build-frontend: install ## Build frontend static bundle
 	cd $(FRONTEND_DIR) && bun run --bun build
 
 serve: ## Run server and expose over HTTPS via Tailscale
@@ -72,7 +77,7 @@ export: ## Export data to archive (usage: make export file=backup.tar.gz)
 	@echo "Exported $(LABO_DATA_DIR) → $(file)"
 
 clean: ## Remove generated files (build artifacts, venv, node_modules; data is preserved)
-	rm -rf $(BACKEND_DIR)/.venv $(FRONTEND_DIR)/dist $(FRONTEND_DIR)/node_modules
+	rm -rf $(BACKEND_DIR)/.venv $(FRONTEND_DIR)/dist $(FRONTEND_DIR)/node_modules $(FRONTEND_DIR)/.molsketch
 
 import: ## Import data from archive (usage: make import file=backup.tar.gz)
 	@if [ -f "$(LABO_DATA_DIR)/labo.db" ] || [ -d "$(LABO_DATA_DIR)/storage" ]; then \
