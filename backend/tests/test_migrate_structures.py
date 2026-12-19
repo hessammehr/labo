@@ -9,8 +9,16 @@ def test_migration_invalidates_each_edited_entry_version_once(tmp_path, monkeypa
     database = tmp_path / "labo.db"
     agent = tmp_path / "agent.js"
     legacy = {"type": "chemStructure", "props": {"ket": "KET source"}}
-    current = {"type": "chemStructure", "props": {"drawing": "Edited in Molsketch"}}
-    converted = {"drawing": "Molsketch source", "svgPreview": "<svg/>", "url": "data:image/svg+xml,"}
+    # Converted blocks can retain their obsolete KET after a later native edit.
+    current = {
+        "type": "chemStructure",
+        "props": {"drawing": "Edited in Molsketch", "ket": "Obsolete KET"},
+    }
+    converted = {
+        "drawing": "Molsketch source",
+        "svgPreview": "<svg/>",
+        "url": "data:image/svg+xml,",
+    }
     monkeypatch.setattr(migrate_structures, "convert", lambda *_: converted)
 
     with closing(sqlite3.connect(database)) as db:
@@ -25,14 +33,19 @@ def test_migration_invalidates_each_edited_entry_version_once(tmp_path, monkeypa
             )
             db.execute("INSERT INTO entry_revisions VALUES (1, ?)", (json.dumps([legacy]),))
 
-        assert migrate_structures.migrate(database, agent) == ({"entries": 2, "entry_revisions": 1}, 1)
+        assert migrate_structures.migrate(database, agent) == (
+            {"entries": 2, "entry_revisions": 1},
+            1,
+        )
         assert db.execute("SELECT version FROM entries WHERE id = 1").fetchone() == (7,)
 
         assert migrate_structures.migrate(database, agent, apply=True) == (
-            {"entries": 2, "entry_revisions": 1}, 1,
+            {"entries": 2, "entry_revisions": 1},
+            1,
         )
         assert migrate_structures.migrate(database, agent, apply=True) == (
-            {"entries": 0, "entry_revisions": 0}, 0,
+            {"entries": 0, "entry_revisions": 0},
+            0,
         )
 
         entries = db.execute("SELECT version, content_blocks FROM entries ORDER BY id").fetchall()
