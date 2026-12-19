@@ -24,6 +24,8 @@ For actual deployment, using Tailscale serve is recommended. With Tailscale inst
 make serve
 ```
 
+Use `make serve LABO_BACKEND_PORT=8100 TAILSCALE_HTTPS_PORT=8443` to run alongside an existing local server or Tailnet proxy.
+
 ## Development with hot code reloading on frontend and backend
 ```sh
 make dev

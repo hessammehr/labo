@@ -3,6 +3,8 @@
 BACKEND_DIR := backend
 FRONTEND_DIR := frontend
 UVICORN := uv run python -m uvicorn
+LABO_BACKEND_PORT ?= 8000
+TAILSCALE_HTTPS_PORT ?= 443
 # Long-lived SSE connections otherwise block shutdown until a second Ctrl-C.
 GRACEFUL := --timeout-graceful-shutdown 2
 
@@ -36,9 +38,10 @@ build-frontend: ## Build frontend static bundle
 	cd $(FRONTEND_DIR) && bun run --bun build
 
 serve: ## Run server and expose over HTTPS via Tailscale
-	@tailscale serve --bg --https=443 http://127.0.0.1:8000
-	@trap 'tailscale serve --bg off' INT TERM EXIT; \
-	cd $(BACKEND_DIR) && $(UVICORN) app.main:app --host 127.0.0.1 --port 8000 $(GRACEFUL)
+	@tailscale serve --bg --https=$(TAILSCALE_HTTPS_PORT) http://127.0.0.1:$(LABO_BACKEND_PORT)
+	@trap 'tailscale serve --bg --https=$(TAILSCALE_HTTPS_PORT) off' EXIT; \
+	trap 'exit 130' INT; trap 'exit 143' TERM; \
+	cd $(BACKEND_DIR) && $(UVICORN) app.main:app --host 127.0.0.1 --port $(LABO_BACKEND_PORT) $(GRACEFUL)
 
 serve-dev: ## Serve dev servers over Tailscale with auto-reload
 	@tailscale serve --bg --https=443 http://127.0.0.1:5173
