@@ -84,7 +84,7 @@ export const ChemReplaceButton = () => {
   const onClick = useCallback(() => {
     if (!block) return;
     editor.updateBlock(block.id, {
-      props: { ket: "", smiles: "", svgPreview: "", url: "" } as never,
+      props: { drawing: "", ket: "", smiles: "", svgPreview: "", url: "" } as never,
     });
     editor.focus();
   }, [block, editor]);

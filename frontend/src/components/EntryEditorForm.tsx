@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
   BlockNoteSchema,
   defaultBlockSpecs,
@@ -25,12 +25,13 @@ import { BlockNoteView } from "@blocknote/mantine";
 import { flip, offset, shift, size } from "@floating-ui/react";
 import { FlaskConical, GitCommitHorizontal } from "lucide-react";
 import { ChemStructureBlock } from "../lib/chemBlock";
+import { clearStructureDraft } from "../lib/structureDraft";
 import {
   ChemReplaceButton,
   ChemDownloadButton,
   ChemAttachmentButton,
 } from "../lib/chemToolbar";
-import { KetcherModal } from "./KetcherModal";
+const StructureEditor = lazy(() => import("./StructureEditor"));
 
 // ── Custom formatting toolbar ─────────────────────────────────────────
 // Shows chem-specific buttons when a chemStructure block is selected,
@@ -194,14 +195,7 @@ function describeSaveError(err: unknown): string {
   return "unknown error";
 }
 
-// ── Ketcher modal state ───────────────────────────────────────────────
-type KetcherState = {
-  open: boolean;
-  blockId: string;
-  ket: string;
-};
-
-const KETCHER_CLOSED: KetcherState = { open: false, blockId: "", ket: "" };
+type StructureDraft = { blockId: string; drawing: string; ket: string; draftKey?: string };
 
 /** Read the current theme from the .dark class on <html> (Tailwind convention). */
 function useDarkMode(): boolean {
@@ -279,37 +273,42 @@ export function EntryEditorForm({
     [],
   );
 
-  // --- Ketcher modal state -------------------------------------------
+  const [structure, setStructure] = useState<StructureDraft | null>(null);
 
-  const [ketcher, setKetcher] = useState<KetcherState>(KETCHER_CLOSED);
-
-  // Listen for "open-ketcher" custom events dispatched by the chem block
   useEffect(() => {
-    const handler = (e: Event) => {
-      const { blockId, ket } = (e as CustomEvent).detail;
-      setKetcher({ open: true, blockId, ket });
+    if (readOnly) return;
+    const handler = (event: Event) => {
+      const { blockId } = (event as CustomEvent<{ blockId: string }>).detail;
+      const block = editor.getBlock(blockId);
+      if (block?.type === "chemStructure") {
+        setStructure({
+          blockId,
+          drawing: block.props.drawing,
+          ket: block.props.ket,
+          draftKey: draftKey ? `${draftKey}:structure:${blockId}` : undefined,
+        });
+      }
     };
-    window.addEventListener("open-ketcher", handler);
-    return () => window.removeEventListener("open-ketcher", handler);
-  }, []);
+    window.addEventListener("edit-chemical-structure", handler);
+    return () => window.removeEventListener("edit-chemical-structure", handler);
+  }, [editor, readOnly, draftKey]);
 
-  const handleKetcherSave = useCallback(
-    (ket: string, smiles: string, svg: string) => {
-      // Set url to a data-URI so built-in File* toolbar buttons activate.
-      const url = svg
-        ? `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(svg)))}`
-        : "";
-      editor.updateBlock(ketcher.blockId, {
-        props: { ket, smiles, svgPreview: svg, url },
-      });
-      setKetcher(KETCHER_CLOSED);
-    },
-    [editor, ketcher.blockId],
-  );
-
-  const handleKetcherClose = useCallback(() => {
-    setKetcher(KETCHER_CLOSED);
-  }, []);
+  function saveStructure(drawing: string, svg: string) {
+    if (!structure) return false;
+    const block = editor.getBlock(structure.blockId);
+    if (block?.type !== "chemStructure" ||
+        block.props.drawing !== structure.drawing || block.props.ket !== structure.ket) return false;
+    editor.updateBlock(structure.blockId, {
+      props: {
+        drawing, svgPreview: svg, ket: "", smiles: "",
+        url: svg ? `data:image/svg+xml,${encodeURIComponent(svg)}` : "",
+      },
+    });
+    recomputeDirty();
+    if (flushDraft()) clearStructureDraft(structure.draftKey);
+    setStructure(null);
+    return true;
+  }
 
   // --- SVG export from structure context menu -------------------------
 
@@ -397,8 +396,8 @@ export function EntryEditorForm({
       draftTimer.current = null;
     }
     const key = draftKeyRef.current;
-    if (!key || readOnly || !dirtyRef.current) return;
-    writeDraft(key, {
+    if (!key || readOnly || !dirtyRef.current) return false;
+    return writeDraft(key, {
       title: titleRef.current,
       content_blocks: editor.document as unknown as Array<Record<string, unknown>>,
       savedAt: Date.now(),
@@ -814,7 +813,7 @@ export function EntryEditorForm({
                 const chemItem = {
                   title: "Chemical Structure",
                   subtext: "Draw a molecule or reaction",
-                  aliases: ["molecule", "structure", "chem", "mol", "ketcher"],
+                  aliases: ["molecule", "structure", "chem", "mol", "molsketch"],
                   group: "Chemistry",
                   icon: <FlaskConical size={18} />,
                   onItemClick: () => {
@@ -856,13 +855,18 @@ export function EntryEditorForm({
         </BlockNoteView>
       </div>
 
-      {/* Ketcher modal — lazy-loaded on first open */}
-      <KetcherModal
-        open={ketcher.open}
-        initialKet={ketcher.ket}
-        onSave={handleKetcherSave}
-        onClose={handleKetcherClose}
-      />
+      {structure && (
+        <Suspense fallback={<p role="status">Loading structure editor…</p>}>
+          <StructureEditor
+            key={structure.blockId}
+            drawing={structure.drawing}
+            ket={structure.ket}
+            draftKey={structure.draftKey}
+            onSave={saveStructure}
+            onClose={() => setStructure(null)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

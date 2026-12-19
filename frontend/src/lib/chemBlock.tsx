@@ -8,11 +8,12 @@ const CHEM_BLOCK_TYPE = "chemStructure" as const;
 const chemStructureConfig = {
   type: CHEM_BLOCK_TYPE,
   propSchema: {
-    /** KET JSON — Ketcher's native format. */
+    drawing: { default: "" },
+    /** Original KET retained for existing blocks. */
     ket: { default: "" },
     /** SMILES string (molecules only) for search / display fallback. */
     smiles: { default: "" },
-    /** Cached SVG preview for rendering without Ketcher. */
+    /** Cached SVG preview for display and document exports. */
     svgPreview: { default: "" },
 
     // ── Standard file-block props (enable built-in toolbar buttons) ────
@@ -38,13 +39,13 @@ type ChemBlockProps = ReactCustomBlockRenderProps<
 
 function ChemStructureRender(props: ChemBlockProps) {
   const { block, editor } = props;
-  const { ket, svgPreview, showPreview, caption, textAlignment } = block.props;
-  const isEmpty = !ket;
+  const { drawing, ket, svgPreview, showPreview, caption, textAlignment } = block.props;
+  const isEmpty = !drawing && !ket;
 
   const openEditor = () => {
     window.dispatchEvent(
-      new CustomEvent("open-ketcher", {
-        detail: { blockId: block.id, ket },
+      new CustomEvent("edit-chemical-structure", {
+        detail: { blockId: block.id },
       }),
     );
   };
@@ -70,9 +71,10 @@ function ChemStructureRender(props: ChemBlockProps) {
           Click to draw a structure
         </div>
       ) : showPreview && svgPreview ? (
-        <div
-          className="chem-structure-preview [&>svg]:w-auto"
-          dangerouslySetInnerHTML={{ __html: svgPreview }}
+        <img
+          className="chem-structure-preview max-w-full"
+          src={`data:image/svg+xml,${encodeURIComponent(svgPreview)}`}
+          alt="Chemical structure"
         />
       ) : !showPreview ? (
         <div className="bn-file-name-with-icon" contentEditable={false} draggable={false}>

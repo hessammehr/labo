@@ -7,7 +7,7 @@ from starlette.responses import FileResponse
 from app.core.config import settings
 from app.core.database import Base, engine
 from app.core.logging import setup_logging
-from app.routers import auth, attachments, entries, events, files, indigo, notebooks, permissions, scoped_tokens, search, users
+from app.routers import auth, attachments, entries, events, files, notebooks, permissions, scoped_tokens, search, users
 
 setup_logging()
 
@@ -25,7 +25,6 @@ app.include_router(scoped_tokens.router, prefix="/api")
 app.include_router(files.router, prefix="/api")
 app.include_router(events.router, prefix="/api")
 app.include_router(search.router, prefix="/api")
-app.include_router(indigo.router, prefix="/api")
 app.include_router(users.router, prefix="/api")
 
 

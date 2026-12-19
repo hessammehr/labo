@@ -164,10 +164,7 @@ def _render_block(
 def _render_chem_structure(props: dict, lines: list[str], prefix: str) -> None:
     """Render a chemical structure block.
 
-    Every saved structure has an SVG preview (generated on save by
-    ``KetcherModal``).  We emit it as a data-URI ``![…](data:…)`` image so
-    that pandoc-based exports (HTML, PDF, DOCX) can embed the structure.
-    The SMILES string (when available) is used as alt text.
+    Emit the cached SVG as a data-URI image for pandoc exports.
 
     Blocks with no SVG are empty (user inserted the slash-command but never
     drew anything) and are silently skipped.

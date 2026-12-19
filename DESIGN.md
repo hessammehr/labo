@@ -76,7 +76,7 @@ Block-based structure for rich text (JSON):
 - File/Attachment block
 - Code block
 - Equation block
-- Chemical structure block (KET JSON via Ketcher)
+- Chemical structure block (Molsketch drawing and SVG preview)
 
 ## 8. Permissions & Sharing
 - **Notebook-level**: default permissions applied to entries.

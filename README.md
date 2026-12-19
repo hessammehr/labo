@@ -5,7 +5,11 @@
 Labo's emphasis is on enabling continuous data acquisition in the lab, seamless access to data in notebooks like Jupyter and Marimo, and trivial setup with minimal dependencies.
 
 ## How to run Labo
-There are only two core requirements for Labo: uv and bun. DOCX and PDF export relies on pandoc. Once these are installed
+Labo uses uv and Bun. Build the Molsketch React package in a sibling `molsketch-cljs` checkout before installing the frontend. DOCX and PDF export uses pandoc.
+
+```sh
+(cd ../molsketch-cljs && npm ci && npm run build:react)
+```
 
 ```sh
 make install
