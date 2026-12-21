@@ -17,7 +17,7 @@ export default defineConfig(({ command }) => ({
       name: "molsketch-pdf",
       apply: "build",
       writeBundle({ dir }) {
-        cpSync("node_modules/molsketch-cljs/pdf", resolve(dir!, pdfPath), { recursive: true });
+        cpSync("node_modules/molsketch-cljs/pdf", resolve(dir!, pdfPath), { recursive: true, dereference: true });
       },
     },
   ],
