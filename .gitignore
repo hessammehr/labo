@@ -13,6 +13,3 @@ build/
 .pytest_cache/
 .ruff_cache/
 node_modules/
-
-# Compiled editor packages, keyed by molsketch.version
-/frontend/.molsketch/

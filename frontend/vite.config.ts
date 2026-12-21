@@ -1,11 +1,12 @@
-import { cpSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { cpSync } from "node:fs";
 import { resolve } from "node:path";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
 // The PDF worker imports its own runtime by relative URL. Keep that tree intact.
-const revision = readFileSync("../molsketch.version", "utf8").trim();
+const revision = execFileSync("git", ["-C", "../molsketch-cljs", "rev-parse", "HEAD"]).toString().trim();
 const pdfPath = `assets/molsketch-${revision}/pdf`;
 
 export default defineConfig(({ command }) => ({

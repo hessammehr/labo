@@ -1,0 +1,4 @@
+[submodule "molsketch-cljs"]
+	path = molsketch-cljs
+	url = https://github.com/hessammehr/molsketch-cljs.git
+	shallow = true

@@ -1,4 +1,4 @@
-.PHONY: install update-molsketch help dev dev-backend dev-frontend run serve serve-bg serve-off migrate migrate-new test test-e2e lint fmt build-frontend clean export import
+.PHONY: install help dev dev-backend dev-frontend run serve serve-bg serve-off migrate migrate-new test test-e2e lint fmt build-frontend clean export import
 
 BACKEND_DIR := backend
 FRONTEND_DIR := frontend
@@ -15,15 +15,15 @@ LABO_DATA_DIR ?= $(BACKEND_DIR)/data
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-15s\033[0m %s\n", $$1, $$2}'
 
-install: ## Build the pinned editor and install locked frontend dependencies
-	uv run --quiet --no-project python scripts/molsketch.py
+# Homebrew's JDK is not registered with macOS by default.
+export JAVA_HOME ?= $(firstword $(wildcard /opt/homebrew/opt/openjdk/libexec/openjdk.jdk/Contents/Home /usr/local/opt/openjdk/libexec/openjdk.jdk/Contents/Home))
+
+install: ## Build Molsketch and install frontend dependencies
+	test -f molsketch-cljs/package.json || git submodule update --init molsketch-cljs
+	cd molsketch-cljs && npm ci && npm run build:react
 	cd $(FRONTEND_DIR) && bun install --frozen-lockfile
 
-update-molsketch: ## Test upstream Molsketch before advancing molsketch.version
-	uv run --quiet --no-project python scripts/molsketch.py update
-	$(MAKE) build-frontend
-
-dev: install ## Run backend + frontend dev servers
+dev: ## Run backend + frontend dev servers
 	@set -e; \
 	trap 'kill 0' INT TERM EXIT; \
 	$(MAKE) dev-backend & \
@@ -77,7 +77,7 @@ export: ## Export data to archive (usage: make export file=backup.tar.gz)
 	@echo "Exported $(LABO_DATA_DIR) → $(file)"
 
 clean: ## Remove generated files (build artifacts, venv, node_modules; data is preserved)
-	rm -rf $(BACKEND_DIR)/.venv $(FRONTEND_DIR)/dist $(FRONTEND_DIR)/node_modules $(FRONTEND_DIR)/.molsketch
+	rm -rf $(BACKEND_DIR)/.venv $(FRONTEND_DIR)/dist $(FRONTEND_DIR)/node_modules molsketch-cljs/target/react molsketch-cljs/node_modules
 
 import: ## Import data from archive (usage: make import file=backup.tar.gz)
 	@if [ -f "$(LABO_DATA_DIR)/labo.db" ] || [ -d "$(LABO_DATA_DIR)/storage" ]; then \
