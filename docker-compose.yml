@@ -1,13 +1,14 @@
 services:
-  backend:
-    build: .
+  labo:
+    image: ghcr.io/hessammehr/labo:latest
+    build:
+      context: .
+    container_name: labo
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
-      - labo-data:/app/data
+      - "${LABO_DATA_DIR:-./data}:/app/data"
     environment:
       - LABO_DATA_DIR=/app/data
-      - LABO_JWT_SECRET=${LABO_JWT_SECRET:-change-me-in-production}
-
-volumes:
-  labo-data:
+      - LABO_COOKIE_SECURE=${LABO_COOKIE_SECURE:-true}
+    restart: unless-stopped

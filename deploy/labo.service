@@ -1,0 +1,30 @@
+# Portable systemd service for running Labo directly from a git checkout with uv.
+# Works on standard Linux distros (Ubuntu/Debian/Fedora) and matches the NixOS unit on tokaji.
+#
+# Install on Debian/Ubuntu:
+#   sudo cp deploy/labo.service /etc/systemd/system/labo.service
+#   # Adjust User, WorkingDirectory, and LABO_DATA_DIR as needed
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now labo.service
+[Unit]
+Description=Labo Electronic Lab Notebook
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=hessammehr
+Group=hessammehr
+WorkingDirectory=/home/hessammehr/Code/labo/backend
+Environment=LABO_DATA_DIR=/storage/data/labo
+Environment=LABO_COOKIE_SECURE=true
+ExecStart=/usr/bin/env uv run --frozen --no-dev python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --timeout-graceful-shutdown 2
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/storage/data/labo /home/hessammehr/Code/labo/backend/.venv /home/hessammehr/.cache
+
+[Install]
+WantedBy=multi-user.target
